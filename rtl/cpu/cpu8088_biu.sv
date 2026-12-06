@@ -15,7 +15,8 @@ module cpu8088_biu import cpu8088_pkg::*; (
     input  logic [15:0] cs,        // CS after the EU's moves, for code fetch addresses
     output cpu_bus_t    bus,
     output qs_t         qs,        // Queue operation of the last cycle
-    output logic        lock_n
+    output logic        lock_n,
+    output logic        bus_start  // A bus cycle starts next cycle: S2 to S0 leave passive now
 `ifdef CPU_TESTPORT
     , input  tp_in_t    tp_in
     , output tp_biu_t   tp_out
@@ -192,6 +193,7 @@ module cpu8088_biu import cpu8088_pkg::*; (
             prefetch_decision();
             cycle_end();
         end
+        bus_start = (tstate_n == T1);
     end
 
     function automatic void apply_commands();

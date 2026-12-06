@@ -1,0 +1,33 @@
+# Interactive BIOS simulation
+
+`tb_pcxt.sv` runs the whole PC/XT system (`rtl/periph/pcxt_system.sv`: 8088 core, system bus, and peripherals) with testbench RAM, the BIOS ROM, and `cga_stub.sv` in place of the CGA card. `run_bios.cpp` drives it through XSI: it loads the ROM, runs the system in batches of CPU cycles, draws the CGA text screen in the console with ANSI colors, and sends host keystrokes to the keyboard as XT scancodes.
+
+The default ROM is `roms/GLABIOS_0.4.0_8X.ROM` (GLaBIOS, GPLv3, see `roms/README.md`).
+
+## Running
+
+```
+make[.bat]                                    build
+make[.bat] run ARGS="--skip-ram-test"         boot without the memory test
+make[.bat] run                                boot with the memory test
+make[.bat] run ARGS="--headless --cycles 2000000"   speed check, prints the final screen
+make[.bat] debug                              debug snapshot, needed for --vcd
+make[.bat] run ARGS="--vcd 100000 2000"       waveform of the batches around cycles 100000 to 102000
+```
+
+Ctrl+] quits. The console must support ANSI escape codes (Windows Terminal or Windows 10+ console).
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--bios FILE` | BIOS image (at most 8 KB), placed at the top of FE000h to FFFFFh |
+| `--skip-ram-test` | Writes the warm-boot flag 1234h at 0040:0072 before reset, so the BIOS skips the memory test |
+| `--ram KB` | Conventional RAM, a multiple of 16 up to 736 (default 640) |
+| `--switches HEX` | Configuration switches SW1, bit 0 = switch 1, 1 = off (default 6D: no 8087, all memory banks, CGA 80x25, two floppy drives) |
+| `--cycles N` | Stop after N CPU cycles |
+| `--batch N` | CPU cycles between screen updates (default 20000) |
+| `--headless` | No live screen; prints the final screen and speed at exit |
+| `--io-log FILE` | Logs accesses to unmapped I/O ports (cycle, direction, port, data) |
+| `--io-log-all` | With `--io-log`: logs every I/O access |
+| `--vcd FROM N` | Dumps `pcxt.vcd` for the batches that overlap cycles FROM to FROM+N (debug snapshot) |

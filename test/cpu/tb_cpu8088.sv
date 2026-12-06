@@ -151,6 +151,7 @@ module tb_cpu8088 import cpu8088_pkg::*; (
         .bus_ready(ready),
         .qs(qs),
         .lock_n(lock_n),
+        .bus_start(),
         .intr(intr),
         .nmi(nmi),
         .test_n(1'b0),

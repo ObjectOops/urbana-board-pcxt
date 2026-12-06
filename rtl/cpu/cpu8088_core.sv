@@ -9,6 +9,7 @@ module cpu8088_core import cpu8088_pkg::*; (
     input  logic       bus_ready, // 0 inserts a wait state, sampled in T3 and Tw
     output qs_t        qs,        // Queue operation of the last cycle
     output logic       lock_n,
+    output logic       bus_start, // A bus cycle starts next cycle
     input  logic       intr,      // Level, from the 8259
     input  logic       nmi,       // Rising edge
     input  logic       test_n     // Tie low, no 8087
@@ -60,7 +61,8 @@ module cpu8088_core import cpu8088_pkg::*; (
         .cs(cs),
         .bus(bus),
         .qs(qs),
-        .lock_n(lock_n)
+        .lock_n(lock_n),
+        .bus_start(bus_start)
 `ifdef CPU_TESTPORT
         , .tp_in(tp_in)
         , .tp_out(tp_biu)

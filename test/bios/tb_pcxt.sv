@@ -1,0 +1,304 @@
+`timescale 1ns/1ps
+// Interactive BIOS testbench for the PC/XT system, driven through XSI by run_bios.cpp.
+// The testbench owns the clock, the RAM, the BIOS ROM, and the CGA stand-in. The driver
+// loads the ROM, resets the system, and then alternates RUN commands with reads of the
+// screen and the I/O log. Every command sets done when it has finished; only RESET and
+// RUN take simulation time.
+module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
+    input  logic        cmd_stb,   // Every change executes one command
+    input  logic [3:0]  cmd_op,
+    input  logic [31:0] cmd_addr,
+    input  logic [63:0] cmd_data,
+    input  logic        vcd_en,    // Dump pcxt.vcd during RUN
+    output logic        done,
+    output logic [63:0] rd_data    // Result of OP_READ
+);
+    // Command Port, keep in step with run_bios.cpp
+    typedef enum logic [3:0] {
+        OP_NOP,
+        OP_ROM,    // ROM byte, rom[addr] = data
+        OP_MEM,    // RAM byte, ram[addr] = data
+        OP_CONFIG, // data[6:0] = RAM size in 16 KB blocks, data[9:8] = I/O log mode,
+                   // data[23:16] = switches SW1
+        OP_RESET,  // Clear RAM, then reset the system for a few cycles
+        OP_RUN,    // Run data CPU cycles
+        OP_READ,   // rd_data = item addr, see read_item
+        OP_KEY     // Queue scancode data for the keyboard
+    } op_t;
+
+    // I/O log modes
+    localparam logic [1:0] LOG_OFF = 2'd0;      // Nothing
+    localparam logic [1:0] LOG_UNMAPPED = 2'd1; // Accesses to ports no device decodes
+    localparam logic [1:0] LOG_ALL = 2'd2;      // Every I/O transfer
+
+    // Read items
+    localparam logic [31:0] RD_VRAM = 32'h0000;    // Up to 07FFh: video RAM bytes 8i to 8i+7
+    localparam logic [31:0] RD_CYCLES = 32'h1000;  // CPU cycles since reset
+    localparam logic [31:0] RD_CGA = 32'h1001;     // Mode, color, and CRTC R10 to R15
+    localparam logic [31:0] RD_VWRITES = 32'h1002; // Video RAM write count
+    localparam logic [31:0] RD_LOGLEN = 32'h1003;  // I/O log entries, and lost entries
+    localparam logic [31:0] RD_LOGPOP = 32'h1004;  // Oldest I/O log entry, removed
+    localparam logic [31:0] RD_CPU = 32'h1005;     // Bus address and T-state
+
+    localparam int LOG_DEPTH = 4096;
+    localparam int KEY_DEPTH = 64;
+
+    // Memory
+    logic [7:0]  ram [1 << 20];
+    logic [7:0]  rom [8192];
+
+    // Settings and Counters
+    logic [6:0]  ram_size;
+    logic [7:0]  switches;
+    logic [1:0]  log_mode;
+    logic [63:0] cycles;
+    logic        vcd_open;
+
+    // I/O log entries: cycle[37:0], write, mapped, port[15:0], data[7:0]
+    logic [63:0] log_buf [LOG_DEPTH];
+    int          log_head, log_len, log_lost;
+
+    // Scancodes for the keyboard
+    logic [7:0]  key_buf [KEY_DEPTH];
+    int          key_head, key_len;
+
+    // DUT
+    logic        clk, rst;
+    logic [19:0] mem_addr;
+    logic [7:0]  mem_wdata, ram_rdata, vram_rdata, rom_rdata, cga_rdata;
+    logic        ram_rd, ram_wr, vram_rd, vram_wr;
+    io_req_t     cga_io;
+    cpu_bus_t    cpu_bus;
+    io_trace_t   io_trace;
+    logic        kbd_valid, kbd_pop, speaker;
+    logic [1:0]  disk_drive;
+    logic [20:0] disk_offset;
+    logic        disk_rd, disk_wr;
+    logic [7:0]  disk_wdata;
+    logic [7:0]  kbd_data;
+
+    pcxt_system u_sys (
+        .clk(clk),
+        .ce(1'b1),
+        .rst(rst),
+        .ram_size(ram_size),
+        .switches(switches),
+        .mem_addr(mem_addr),
+        .mem_wdata(mem_wdata),
+        .ram_rd(ram_rd),
+        .ram_wr(ram_wr),
+        .ram_rdata(ram_rdata),
+        .vram_rd(vram_rd),
+        .vram_wr(vram_wr),
+        .vram_rdata(vram_rdata),
+        .rom_rdata(rom_rdata),
+        .cga_io(cga_io),
+        .cga_rdata(cga_rdata),
+        .kbd_valid(kbd_valid),
+        .kbd_data(kbd_data),
+        .kbd_pop(kbd_pop),
+        .speaker(speaker),
+        .disk_present(4'b0000),
+        .disk_wp(4'b0000),
+        .disk_cyls(8'd40),
+        .disk_heads(2'd2),
+        .disk_sectors(8'd9),
+        .disk_drive(disk_drive),
+        .disk_offset(disk_offset),
+        .disk_rd(disk_rd),
+        .disk_rdata(8'hFF),
+        .disk_wr(disk_wr),
+        .disk_wdata(disk_wdata),
+        .cpu_bus(cpu_bus),
+        .io_trace(io_trace)
+    );
+
+    cga_stub u_cga (
+        .clk(clk),
+        .ce(1'b1),
+        .rst(rst),
+        .vram_addr(mem_addr[13:0]),
+        .vram_wr(vram_wr),
+        .vram_wdata(mem_wdata),
+        .vram_rdata(vram_rdata),
+        .io(cga_io),
+        .io_rdata(cga_rdata)
+    );
+
+    // RAM and ROM: combinational read, write at the end of the transfer cycle. Plain
+    // always blocks, because the commands also write these variables.
+    always_comb begin
+        ram_rdata = ram[mem_addr];
+        rom_rdata = rom[mem_addr[12:0]];
+    end
+
+    always @(posedge clk) begin
+        if (ram_wr) begin
+            ram[mem_addr] <= mem_wdata;
+        end
+    end
+
+    // Keyboard Queue, filled by OP_KEY
+    always_comb begin
+        kbd_valid = key_len > 0;
+        kbd_data = key_buf[key_head];
+    end
+
+    always @(posedge clk) begin
+        if (!rst && kbd_pop && key_len > 0) begin
+            key_head = (key_head + 1) % KEY_DEPTH;
+            key_len--;
+        end
+    end
+
+    // I/O Log, emptied by the driver between RUN commands
+    always @(posedge clk) begin
+        if (!rst && io_trace.valid && (log_mode == LOG_ALL || (log_mode == LOG_UNMAPPED && !io_trace.mapped))) begin
+            if (log_len < LOG_DEPTH) begin
+                log_buf[(log_head + log_len) % LOG_DEPTH] = {cycles[37:0], io_trace.write, io_trace.mapped,
+                                                            io_trace.port, io_trace.data};
+                log_len++;
+            end
+            else begin
+                log_lost++;
+            end
+        end
+    end
+
+    initial begin
+        clk = 1'b0;
+        rst = 1'b1;
+        done = 1'b0;
+        rd_data = '0;
+        ram_size = 7'd40;
+        switches = 8'h6D;
+        log_mode = LOG_OFF;
+        cycles = '0;
+        vcd_open = 1'b0;
+        log_head = 0;
+        log_len = 0;
+        log_lost = 0;
+        key_head = 0;
+        key_len = 0;
+        for (int i = 0; i < 8192; i++) begin
+            rom[i] = 8'hFF;
+        end
+        clear_ram();
+    end
+
+    // Command Execution
+    always @(cmd_stb) begin
+        done = 1'b0;
+        unique case (op_t'(cmd_op))
+            OP_ROM: begin
+                rom[cmd_addr[12:0]] = cmd_data[7:0];
+            end
+            OP_MEM: begin
+                ram[cmd_addr[19:0]] = cmd_data[7:0];
+            end
+            OP_CONFIG: begin
+                ram_size = (cmd_data[6:0] > 7'd46) ? 7'd46 : cmd_data[6:0];
+                log_mode = cmd_data[9:8];
+                switches = cmd_data[23:16];
+            end
+            OP_RESET: begin
+                clear_ram();
+                rst = 1'b1;
+                for (int i = 0; i < 4; i++) begin
+                    clock();
+                end
+                rst = 1'b0;
+                cycles = '0;
+                log_head = 0;
+                log_len = 0;
+                log_lost = 0;
+                key_head = 0;
+                key_len = 0;
+            end
+            OP_RUN: begin
+                if (vcd_en) begin
+                    if (!vcd_open) begin
+                        $dumpfile("pcxt.vcd");
+                        $dumpvars(0, u_sys);
+                        vcd_open = 1'b1;
+                    end
+                    $dumpon;
+                end
+                for (longint i = 0; i < longint'(cmd_data); i++) begin
+                    clock();
+                    cycles++;
+                end
+                if (vcd_en) begin
+                    $dumpflush;
+                    $dumpoff;
+                end
+            end
+            OP_READ: begin
+                rd_data = read_item(cmd_addr);
+            end
+            OP_KEY: begin
+                if (key_len < KEY_DEPTH) begin
+                    key_buf[(key_head + key_len) % KEY_DEPTH] = cmd_data[7:0];
+                    key_len++;
+                end
+            end
+            default: begin
+            end
+        endcase
+        done = 1'b1;
+    end
+
+    task automatic clock();
+        #4;
+        clk = 1'b1;
+        #1;
+        clk = 1'b0;
+    endtask
+
+    task automatic clear_ram();
+        for (int i = 0; i < (1 << 20); i++) begin
+            ram[i] = '0;
+        end
+    endtask
+
+    function automatic logic [63:0] read_item(logic [31:0] item);
+        logic [63:0] v;
+        v = '0;
+        if (item < 32'h0800) begin
+            for (int i = 0; i < 8; i++) begin
+                v[8 * i +: 8] = u_cga.vram[{item[10:0], 3'(i)}];
+            end
+        end
+        else begin
+            unique case (item)
+                RD_CYCLES: begin
+                    v = cycles;
+                end
+                RD_CGA: begin
+                    v = {u_cga.regs.crtc[15], u_cga.regs.crtc[14], u_cga.regs.crtc[13], u_cga.regs.crtc[12],
+                         u_cga.regs.crtc[11], u_cga.regs.crtc[10], u_cga.regs.color, u_cga.regs.mode};
+                end
+                RD_VWRITES: begin
+                    v = 64'(u_cga.regs.vram_writes);
+                end
+                RD_LOGLEN: begin
+                    v = {32'(log_lost), 32'(log_len)};
+                end
+                RD_LOGPOP: begin
+                    if (log_len > 0) begin
+                        v = log_buf[log_head];
+                        log_head = (log_head + 1) % LOG_DEPTH;
+                        log_len--;
+                    end
+                end
+                RD_CPU: begin
+                    v = {41'(0), cpu_bus.tstate, cpu_bus.addr};
+                end
+                default: begin
+                end
+            endcase
+        end
+        return v;
+    endfunction
+
+endmodule
