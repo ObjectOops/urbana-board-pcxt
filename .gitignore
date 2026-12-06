@@ -16,6 +16,10 @@ reference/
 xilinx/
 temp/
 
-# Claude Code is used only for design assistance and debugging.
+# Test build output
+test/cpu/build/
+
+# Claude Code was only going to be used for design assistance and debugging.
+# But, we are running out of time. My configuration contains personal preferences.
 .claude/
 CLAUDE.md

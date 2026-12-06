@@ -2,6 +2,7 @@ import pathlib
 import shlex
 import subprocess
 import time
+import re
 
 BASE_PATH = pathlib.Path("scripts/conf")
 
@@ -38,8 +39,14 @@ while True:
                 capture_output=True,
                 text=True,
             )
+            
+            result = re.sub(
+                r'(?:[A-Za-z]:)?(?:[\\/][^\\/:\s]+)+',
+                lambda m: pathlib.PurePath(m.group()).name,
+                result.stdout,
+            )
 
-            output_file.write_text(result.stdout)
+            output_file.write_text(result)
             
             print("Finished")
 

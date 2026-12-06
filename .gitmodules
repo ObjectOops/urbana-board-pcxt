@@ -1,3 +1,5 @@
 [submodule "test/suite"]
 	path = test/suite
 	url = https://github.com/SingleStepTests/8088
+[submodule "test/zlib"]
+	path = test/zlib
