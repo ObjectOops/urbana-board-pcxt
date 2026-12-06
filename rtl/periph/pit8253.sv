@@ -1,7 +1,7 @@
 // 8253 programmable interval timer: three 16-bit down counters, modes 0 to 5, binary or
 // BCD. The counters advance once per PIT clock (tick, CPU clock / 4). A count written
-// by the CPU takes effect at the next tick. Control words, latch commands, reads, and gate
-// changes take effect at once.
+// by the CPU takes effect at the next tick. Control words, capture commands, reads, and
+// gate changes take effect at once.
 module pit8253 import periph_pkg::*; (
     input  logic       clk,
     input  logic       ce,       // One CPU cycle per pulse
@@ -26,8 +26,9 @@ module pit8253 import periph_pkg::*; (
         M_SQUARE_X   // Same as M_SQUARE
     } pit_mode_t;
 
-    // Read and write access, control word bits 5 and 4
-    typedef enum logic [1:0] {RW_LATCH, RW_LSB, RW_MSB, RW_WORD} pit_rw_t;
+    // Read and write access, control word bits 5 and 4. RW_CAPTURE is the datasheet's
+    // counter latch command: it stores the count in the capture register.
+    typedef enum logic [1:0] {RW_CAPTURE, RW_LSB, RW_MSB, RW_WORD} pit_rw_t;
 
     typedef enum logic [2:0] {
         S_WAIT_COUNT, // No count written since the control word
@@ -41,7 +42,7 @@ module pit8253 import periph_pkg::*; (
     typedef struct packed {
         logic [15:0] count;      // Count register, the reload value
         logic [15:0] value;      // Counting element
-        logic [15:0] latch;      // Output latch of a latch command
+        logic [15:0] capture;    // Count stored by a capture command
         pit_rw_t     rw;
         pit_mode_t   mode;
         logic        bcd;
@@ -51,7 +52,7 @@ module pit8253 import periph_pkg::*; (
         logic        gate;
         logic        out;
         logic        first_byte; // The next byte of a word access is the low byte
-        logic        latched;
+        logic        captured;   // True while capture holds a count that is still to be read
         ctr_state_t  state;
     } ctr_t;
 
@@ -114,10 +115,10 @@ module pit8253 import periph_pkg::*; (
     end
 
     // Read Data and Its Side Effects
-    // Without a latch command, a read returns the counting element.
+    // Without a capture command, a read returns the counting element.
     function automatic logic [7:0] read_data(ctr_t c);
         logic [15:0] v;
-        v = c.latched ? c.latch : c.value;
+        v = c.captured ? c.capture : c.value;
         unique case (c.rw)
             RW_LSB: begin
                 return v[7:0];
@@ -134,8 +135,8 @@ module pit8253 import periph_pkg::*; (
         endcase
     endfunction
 
-    // An unlatched word read is not frozen: each byte comes from the counting element as
-    // it is at that read. A latch ends with the last byte of the access.
+    // A word read without a capture is not frozen: each byte comes from the counting
+    // element as it is at that read. A capture ends with the last byte of the access.
     function automatic ctr_t read_effect(ctr_t c);
         if (c.rw == RW_WORD && c.first_byte) begin
             c.first_byte = 1'b0;
@@ -144,24 +145,24 @@ module pit8253 import periph_pkg::*; (
             if (c.rw == RW_WORD) begin
                 c.first_byte = 1'b1;
             end
-            c.latched = 1'b0;
+            c.captured = 1'b0;
         end
         return c;
     endfunction
 
-    // Control word bits 5 to 0. Access mode 0 latches the count, the others reprogram
+    // Control word bits 5 to 0. Access mode 0 captures the count, the others reprogram
     // the counter: it waits for a count, with the output level of the new mode.
     function automatic ctr_t control(ctr_t c, logic [5:0] d);
-        if (pit_rw_t'(d[5:4]) == RW_LATCH) begin
-            c.latch = c.value;
-            c.latched = 1'b1;
+        if (pit_rw_t'(d[5:4]) == RW_CAPTURE) begin
+            c.capture = c.value;
+            c.captured = 1'b1;
             return c;
         end
         c.rw = pit_rw_t'(d[5:4]);
         c.mode = pit_mode_t'(d[3:1]);
         c.bcd = d[0];
         c.first_byte = 1'b1;
-        c.latched = 1'b0;
+        c.captured = 1'b0;
         c.state = S_WAIT_COUNT;
         c.out = (c.mode != M_TERMINAL);
         return c;

@@ -39,7 +39,7 @@ module ppi8255 import periph_pkg::*; (
     // Registers
     typedef struct packed {
         logic [7:0] mode;      // Control word
-        logic [7:0] a, b, c;   // Output latches
+        logic [7:0] a, b, c;   // Output registers of ports A, B, and C
         logic [7:0] kbd_byte;  // Shift register, read through port A
         logic       kbd_irq;   // IRQ1
         logic       kbd_clk;   // Keyboard clock line, as the keyboard sees it
@@ -131,7 +131,7 @@ module ppi8255 import periph_pkg::*; (
                 regs_n.c = d;
             end
             default: begin
-                if (d[7]) begin // Mode set clears the output latches
+                if (d[7]) begin // Mode set clears the output registers
                     regs_n.mode = d;
                     regs_n.a = 8'h00;
                     regs_n.b = 8'h00;
