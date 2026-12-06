@@ -633,13 +633,16 @@ module cpu8088_eu import cpu8088_pkg::*; (
         endcase
     endfunction
 
+    // The operation code stays a plain vector until it is stored: a cast of the ROM
+    // field to a local alu_op_t crashes the Vivado 2022.2 simulator compiler (xelab
+    // --O1 and above).
     function automatic void alu_setup();
-        alu_op_t a;
-        a = alu_op_t'(uc[7:3]);
+        logic [4:0] a;
+        a = uc[7:3];
         // A memory destination ignores the NX request, unless the operation is literally CMP.
         regs_n.nx = uc[0] & ~(regs_n.m_is_m & regs_n.use_mem & regs_n.grp.g_modrm & (a != ALU_CMP));
         regs_n.carry_gate = 1'b1;
-        regs_n.alu_op = a;
+        regs_n.alu_op = alu_op_t'(a);
         regs_n.alu_sel = alu_sel_t'(uc[2:1]);
         if (a == ALU_XI) begin // The operation comes from the opcode
             store_flags();

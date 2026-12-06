@@ -11,8 +11,8 @@ make[.bat]                                    build
 make[.bat] run ARGS="--skip-ram-test"         boot without the memory test
 make[.bat] run                                boot with the memory test
 make[.bat] run ARGS="--headless --cycles 2000000"   speed check, prints the final screen
-make[.bat] debug                              debug snapshot, needed for --vcd
 make[.bat] run ARGS="--vcd 100000 2000"       waveform of the batches around cycles 100000 to 102000
+make[.bat] run ARGS="--wdb pcxt.wdb --cycles 50000"   Vivado waveform database of a short run
 ```
 
 Ctrl+] quits. The console must support ANSI escape codes (Windows Terminal or Windows 10+ console).
@@ -31,3 +31,4 @@ Ctrl+] quits. The console must support ANSI escape codes (Windows Terminal or Wi
 | `--io-log FILE` | Logs accesses to unmapped I/O ports (cycle, direction, port, data) |
 | `--io-log-all` | With `--io-log`: logs every I/O access |
 | `--vcd FROM N` | Dumps `pcxt.vcd` for the batches that overlap cycles FROM to FROM+N (debug snapshot) |
+| `--wdb FILE` | Writes a Vivado waveform database of every signal for the whole run (debug snapshot); keep the run short with `--cycles` |

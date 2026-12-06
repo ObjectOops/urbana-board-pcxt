@@ -7,6 +7,8 @@
 #   make run ARGS="--skip-ram-test"          skip the BIOS memory test
 #   make run ARGS="--headless --cycles 2000000"   speed measurement, final screen only
 #   make run ARGS="--vcd 100000 2000"        waveform of a cycle window in build/pcxt.vcd
+#   make run ARGS="--wdb pcxt.wdb --cycles 50000"   Vivado waveform database of a short run
+#   make OPT=--O0                            build with another xelab optimization level
 #   make clean
 
 ifeq ($(OS),Windows_NT)
@@ -68,13 +70,17 @@ SV := \
     tb_pcxt.sv
 IP_SIM := $(ROOT)/ip/ucode_rom/sim/ucode_rom.v
 ROM_FILES := $(B)/pla.mem $(B)/xlat.mem $(B)/group.mem $(B)/ucode_rom.mif
-# --O0: Vivado 2022.2 xelab crashes (EXCEPTION_ACCESS_VIOLATION, exit code 0) while
-# optimizing cpu8088_eu at --O1 and above.
-XELAB_FLAGS := tb_pcxt -L blk_mem_gen_v8_4_5 --timescale 1ns/1ps -dll --nolog --O0
+# xelab optimization level. Run "make clean" after changing it, the snapshots do not
+# depend on it. Vivado 2022.2 xelab crashes at --O1 and above (EXCEPTION_ACCESS_VIOLATION,
+# exit code 0) on some constructs, which the RTL avoids: a cast of a vector to a local enum
+# variable, a field of a variable-indexed array of structs, and a variable-index bit select
+# inside a concatenation.
+OPT ?= --O2
+XELAB_FLAGS := tb_pcxt -L blk_mem_gen_v8_4_5 --timescale 1ns/1ps -dll --nolog $(OPT)
 
 .PHONY: all run clean
 
-all: $(B)/bios_fast.stamp $(ROM_FILES) $(B)/run_bios$(EXE)
+all: $(B)/bios_fast.stamp $(B)/bios_debug.stamp $(ROM_FILES) $(B)/run_bios$(EXE)
 
 run: all
 	cd $(B) && $(RUN_ENV) $(RUN_DIR)run_bios$(EXE) $(ARGS)
@@ -85,8 +91,8 @@ clean:
 $(B):
 	$(call MKDIR,$@)
 
-# HDL: compile, then the fast snapshot. The debug snapshot (waveforms) is built on demand
-# by "make debug". xelab exits with 0 even when it crashes, so the snapshot library is checked.
+# HDL: compile, then one fast snapshot and one with debug visibility for waveforms.
+# xelab exits with 0 even when it crashes, so each snapshot library is checked.
 $(B)/xvlog.stamp: $(SV) $(IP_SIM) | $(B)
 	cd $(B) && $(TOOL) xvlog --nolog $(R)/ip/ucode_rom/sim/ucode_rom.v
 	cd $(B) && $(TOOL) xvlog --nolog -sv $(addprefix ../,$(SV))
@@ -101,9 +107,6 @@ $(B)/bios_debug.stamp: $(B)/xvlog.stamp
 	cd $(B) && $(TOOL) xelab $(XELAB_FLAGS) -s bios_debug -debug typical
 	$(call EXISTS,$(B)/xsim.dir/bios_debug/xsimk.$(LIB))
 	$(call TOUCH,$@)
-
-.PHONY: debug
-debug: all $(B)/bios_debug.stamp
 
 # $readmemh and the ROM model read their files from the run directory
 $(B)/%.mem: $(ROOT)/rtl/cpu/roms/%.mem | $(B)

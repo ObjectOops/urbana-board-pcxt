@@ -1,12 +1,19 @@
 // PC/XT system bus: memory map, I/O decode, READY, DMA bus hand-over, and the small
 // motherboard registers (DMA page registers, NMI mask, refresh request, IRQ0 line).
-// Memory and I/O transfers take place in the CPU's transfer cycle (T3 or Tw with READY
-// high). Read data is combinational in that cycle, and writes are stored at its end.
+// Reads take place in the CPU's transfer cycle (T3 or Tw with READY high), with the
+// data combinational in that cycle. Writes reach memory and devices in the next cycle
+// (T4), as the write strobe ends at the start of T4.
 //
 // Each cycle has two phases, in this order: the CPU's accesses, then the clocked
 // motherboard logic (the PIT clock, the DMA states, the slow tick). Values passed between
 // modules "at the end of this cycle" include both phases.
-module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; (
+// PIT_PHASE and SLOW_PHASE set the phase of the PIT clock and of the slow tick at reset
+// (the cycle after reset is cycle 0): the first PIT clock comes in cycle
+// (3 - PIT_PHASE) mod 4, the first slow tick in cycle 16383 - SLOW_PHASE.
+module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
+    parameter logic [1:0]  PIT_PHASE = 2'd2,
+    parameter logic [13:0] SLOW_PHASE = 14'd0
+) (
     input  logic        clk,
     input  logic        ce,        // One CPU cycle per pulse
     input  logic        rst,
@@ -86,11 +93,14 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; (
         logic            refresh;   // DREQ0 flip-flop, set by timer 1
         logic            out1;      // Timer 1 output at the last PIT clock
         logic            irq0;
+        logic            wr_pend;   // A write transfer completed in the last cycle
+        logic            wr_io;
+        logic [19:0]     wr_addr;
+        logic [7:0]      wr_data;
         logic [1:0]      pit_phase;
         logic [13:0]     slow_cnt;
     } regs_t;
 
-    // The first PIT clock comes in the second cycle after reset
     function automatic regs_t regs_reset();
         regs_t r;
         r = '0;
@@ -99,7 +109,8 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; (
         r.ready_io = 1'b1;
         r.dma_state = D_IDLE;
         r.out1 = 1'b1;
-        r.pit_phase = 2'd2;
+        r.pit_phase = PIT_PHASE;
+        r.slow_cnt = SLOW_PHASE;
         return r;
     endfunction
 
@@ -132,25 +143,45 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; (
         bus_ready = dma_ready && (!is_io || regs.bus_cyc == 2'd3);
         xfer = bus.tstate inside {T3, TW} && bus_ready;
 
-        // CPU Phase: memory, I/O, and the bus status seen by the DMA logic
+        // CPU Phase: reads of this cycle, the write of the last transfer, and the bus
+        // status seen by the DMA logic
         mem_addr = bus.addr;
         mem_wdata = bus.wdata;
         ram_rd = xfer && bus.ctype inside {CODE, MEMR} && region == MEM_RAM;
-        ram_wr = xfer && bus.ctype == MEMW && region == MEM_RAM;
         vram_rd = xfer && bus.ctype inside {CODE, MEMR} && region == MEM_VRAM;
-        vram_wr = xfer && bus.ctype == MEMW && region == MEM_VRAM;
-
+        ram_wr = 1'b0;
+        vram_wr = 1'b0;
         io.addr = bus.addr[3:0];
         io.rd = xfer && bus.ctype == IOR;
-        io.wr = xfer && bus.ctype == IOW;
-        io.wdata = bus.wdata;
+        io.wr = 1'b0;
+        io.wdata = regs.wr_data;
         inta = xfer && bus.ctype == INTA;
-        if (io.wr && io_dev == DEV_PAGE) begin
-            regs_n.page[page_channel(bus.addr[2:0])] = bus.wdata;
+        io_trace.port = bus.addr[15:0];
+
+        if (regs.wr_pend) begin
+            if (regs.wr_io) begin
+                io_dev = io_decode(regs.wr_addr[9:0]);
+                io.addr = regs.wr_addr[3:0];
+                io.wr = 1'b1;
+                io_trace.port = regs.wr_addr[15:0];
+                if (io_dev == DEV_PAGE) begin
+                    regs_n.page[page_channel(regs.wr_addr[2:0])] = regs.wr_data;
+                end
+                if (io_dev == DEV_NMI) begin
+                    regs_n.nmi_en = regs.wr_data[7];
+                end
+            end
+            else begin
+                mem_addr = regs.wr_addr;
+                mem_wdata = regs.wr_data;
+                ram_wr = mem_decode(regs.wr_addr, ram_size) == MEM_RAM;
+                vram_wr = mem_decode(regs.wr_addr, ram_size) == MEM_VRAM;
+            end
         end
-        if (io.wr && io_dev == DEV_NMI) begin
-            regs_n.nmi_en = bus.wdata[7];
-        end
+        regs_n.wr_pend = xfer && bus.ctype inside {MEMW, IOW};
+        regs_n.wr_io = bus.ctype == IOW;
+        regs_n.wr_addr = bus.addr;
+        regs_n.wr_data = bus.wdata;
 
         unique case (bus.ctype)
             CODE, MEMR: begin
@@ -295,8 +326,7 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; (
         io_trace.valid = io.rd || io.wr;
         io_trace.write = io.wr;
         io_trace.mapped = io_dev != DEV_NONE;
-        io_trace.port = bus.addr[15:0];
-        io_trace.data = io.wr ? bus.wdata : bus_rdata;
+        io_trace.data = io.wr ? regs.wr_data : bus_rdata;
     end
 
     // The XT decodes I/O address bits 9 to 0 only

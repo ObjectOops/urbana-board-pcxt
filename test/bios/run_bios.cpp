@@ -19,6 +19,8 @@
 //   --io-log-all     with --io-log: write every I/O access
 //   --vcd FROM N     dump pcxt.vcd for the batches that overlap cycles FROM to FROM+N
 //                    (uses the debug snapshot)
+//   --wdb FILE       write a Vivado waveform database of the whole run, every signal
+//                    (uses the debug snapshot; limit the run with --cycles)
 // Keys: Ctrl+] quits. Everything else goes to the keyboard.
 
 #include "xsi_loader.h"
@@ -70,13 +72,18 @@ struct Options {
     bool io_log_all = false;
     bool vcd = false;
     uint64_t vcd_from = 0, vcd_len = 0;
+    std::string wdb;
 };
 
 // The testbench through its top-level ports
 class Bench {
 public:
-    explicit Bench(bool debug)
-        : design_(design_lib(debug), kernel_lib(), "xsim_bios.wdb", "xsim_bios.log") {
+    // The simulator kernel writes a WDB even when nothing is traced
+    Bench(bool debug, const std::string& wdb)
+        : design_(design_lib(debug), kernel_lib(), wdb.empty() ? "xsim_bios.wdb" : wdb, "xsim_bios.log") {
+        if (!wdb.empty()) {
+            design_.trace_all();
+        }
         stb_ = design_.port("cmd_stb");
         op_ = design_.port("cmd_op");
         addr_ = design_.port("cmd_addr");
@@ -514,6 +521,9 @@ bool parse(int argc, char** argv, Options& o) {
         else if (a == "--io-log-all") {
             o.io_log_all = true;
         }
+        else if (a == "--wdb") {
+            o.wdb = next();
+        }
         else if (a == "--vcd") {
             o.vcd = true;
             o.vcd_from = std::stoull(next());
@@ -581,7 +591,7 @@ int main(int argc, char** argv) {
             return 2;
         }
 
-        Bench b(o.vcd);
+        Bench b(o.vcd || !o.wdb.empty(), o.wdb);
         for (size_t i = 0; i < rom.size(); i++) {
             b.command(OP_ROM, static_cast<uint32_t>(8192 - rom.size() + i), rom[i]);
         }

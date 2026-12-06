@@ -63,9 +63,13 @@ SV := \
     tb_cpu8088.sv
 IP_SIM := $(ROOT)/ip/ucode_rom/sim/ucode_rom.v
 ROM_FILES := $(B)/pla.mem $(B)/xlat.mem $(B)/group.mem $(B)/ucode_rom.mif
-# --O0: Vivado 2022.2 xelab crashes (EXCEPTION_ACCESS_VIOLATION, exit code 0) while
-# optimizing cpu8088_eu at --O1 and above.
-XELAB_FLAGS := tb_cpu8088 -L blk_mem_gen_v8_4_5 --timescale 1ns/1ps -dll --nolog --O0
+# xelab optimization level. Run "make clean" after changing it, the snapshots do not
+# depend on it. Vivado 2022.2 xelab crashes at --O1 and above (EXCEPTION_ACCESS_VIOLATION,
+# exit code 0) on some constructs, which the RTL avoids: a cast of a vector to a local enum
+# variable, a field of a variable-indexed array of structs, and a variable-index bit select
+# inside a concatenation.
+OPT ?= --O2
+XELAB_FLAGS := tb_cpu8088 -L blk_mem_gen_v8_4_5 --timescale 1ns/1ps -dll --nolog $(OPT)
 
 ZLIB := adler32 compress crc32 deflate gzclose gzlib gzread gzwrite infback inffast inflate inftrees trees uncompr zutil
 ZLIB_OBJ := $(addprefix $(B)/obj/,$(addsuffix .o,$(ZLIB)))

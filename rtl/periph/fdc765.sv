@@ -51,14 +51,6 @@ module fdc765 import periph_pkg::*; (
     // Operations that outlast the command phase
     typedef enum logic [2:0] {OP_NONE, OP_RESET, OP_READ, OP_WRITE, OP_FORMAT, OP_SEEK} op_t;
 
-    typedef struct packed {
-        logic [7:0] cyl;
-        logic       head;
-        logic [7:0] sector;
-        logic       ready;
-        logic       motor;
-    } drive_t;
-
     // Registers
     typedef struct packed {
         logic [7:0]       dor;
@@ -81,7 +73,13 @@ module fdc765 import periph_pkg::*; (
         logic             drq;
         logic [7:0]       st0, st1, st2, pcn;
         logic             irq;
-        drive_t [3:0]     drv;
+        // Drives, one array per field: a field of a variable-indexed array of structs
+        // crashes the Vivado 2022.2 simulator compiler (xelab --O1 and above)
+        logic [3:0][7:0]  drv_cyl;
+        logic [3:0]       drv_head;
+        logic [3:0][7:0]  drv_sector;
+        logic [3:0]       drv_ready;
+        logic [3:0]       drv_motor;
     } regs_t;
 
     // After power-on the controller does not accept commands until the BIOS resets it
@@ -92,7 +90,7 @@ module fdc765 import periph_pkg::*; (
         r.op = OP_NONE;
         r.st0 = 8'hC0;
         for (int i = 0; i < 4; i++) begin
-            r.drv[i].sector = 8'd1;
+            r.drv_sector[i] = 8'd1;
         end
         return r;
     endfunction
@@ -172,9 +170,9 @@ module fdc765 import periph_pkg::*; (
         else begin
             regs_n.sel = v[1:0];
             for (int i = 0; i < 4; i++) begin
-                regs_n.drv[i].motor = v[4 + i];
+                regs_n.drv_motor[i] = v[4 + i];
                 if (v[4 + i] && disk_present[i]) begin
-                    regs_n.drv[i].ready = 1'b1;
+                    regs_n.drv_ready[i] = 1'b1;
                 end
             end
         end
@@ -253,17 +251,17 @@ module fdc765 import periph_pkg::*; (
                 regs_n.mrq = 1'b1;
             end
             CMD_SENSE: begin
-                sense_result(2'b11, regs_n.sel, regs_n.drv[regs_n.sel].cyl);
+                sense_result(2'b11, regs_n.sel, regs_n.drv_cyl[regs_n.sel]);
                 push2(regs_n.st0, regs_n.pcn);
             end
             CMD_CHECK: begin // ST3
                 regs_n.sel = d;
-                push1({1'b0, disk_present[d] && disk_wp[d], regs_n.drv[d].ready,
-                       regs_n.drv[d].cyl == '0, 1'b0, dh[2], d});
+                push1({1'b0, drive_bit(disk_present & disk_wp, d), drive_bit(regs_n.drv_ready, d),
+                       regs_n.drv_cyl[d] == '0, 1'b0, dh[2], d});
             end
             CMD_CALIBRATE: begin
                 regs_n.sel = d;
-                regs_n.drv[d].cyl = '0;
+                regs_n.drv_cyl[d] = '0;
                 sense_result(2'b00, d, 8'd0);
                 regs_n.irq = 1'b1;
                 regs_n.busy = 1'b0;
@@ -271,7 +269,7 @@ module fdc765 import periph_pkg::*; (
             end
             CMD_SEEK: begin
                 regs_n.sel = d;
-                regs_n.drv[d].head = dh[2];
+                regs_n.drv_head[d] = dh[2];
                 regs_n.op = OP_SEEK;
                 regs_n.op_ticks = '0;
                 regs_n.op_c = c;
@@ -281,7 +279,7 @@ module fdc765 import periph_pkg::*; (
             end
             CMD_READ, CMD_WRITE: begin
                 regs_n.sel = d;
-                if (!disk_present[d] || !regs_n.drv[d].ready || !regs_n.drv[d].motor) begin
+                if (!disk_present[d] || !regs_n.drv_ready[d] || !regs_n.drv_motor[d]) begin
                     end_error(c, h, s, n, regs_n.cmd == CMD_WRITE, 1'b0);
                 end
                 else if (regs_n.cmd == CMD_WRITE && disk_wp[d]) begin
@@ -296,27 +294,27 @@ module fdc765 import periph_pkg::*; (
             end
             CMD_FORMAT: begin // cmd_in[2] = N, [3] = sectors per track
                 regs_n.sel = d;
-                if (!disk_present[d] || !regs_n.drv[d].ready || !regs_n.drv[d].motor || disk_wp[d]) begin
-                    end_error(regs_n.drv[d].cyl, {7'd0, dh[2]}, 8'd1, c, 1'b1, 1'b0);
+                if (!disk_present[d] || !regs_n.drv_ready[d] || !regs_n.drv_motor[d] || disk_wp[d]) begin
+                    end_error(regs_n.drv_cyl[d], {7'd0, dh[2]}, 8'd1, c, 1'b1, 1'b0);
                 end
                 else begin
-                    start_dma(OP_FORMAT, regs_n.drv[d].cyl, {7'd0, dh[2]}, 8'd1, c, disk_sectors);
+                    start_dma(OP_FORMAT, regs_n.drv_cyl[d], {7'd0, dh[2]}, 8'd1, c, disk_sectors);
                 end
             end
             CMD_READ_ID: begin // Result only, without IRQ6
                 regs_n.sel = d;
-                if (!disk_present[d] || !regs_n.drv[d].ready || !regs_n.drv[d].motor) begin
+                if (!disk_present[d] || !regs_n.drv_ready[d] || !regs_n.drv_motor[d]) begin
                     regs_n.st0 = {2'b01, 4'h0, d};
                     push7(regs_n.st0, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h02);
                 end
                 else begin
                     regs_n.st0 = {2'b00, 3'b000, dh[2], d};
-                    push7(regs_n.st0, 8'h00, 8'h00, regs_n.drv[d].cyl, {7'd0, dh[2]},
-                          regs_n.drv[d].sector, 8'h02);
+                    push7(regs_n.st0, 8'h00, 8'h00, regs_n.drv_cyl[d], {7'd0, dh[2]},
+                          regs_n.drv_sector[d], 8'h02);
                 end
             end
             default: begin // Invalid command: ST0 = 80h
-                sense_result(2'b10, regs_n.sel, regs_n.drv[regs_n.sel].cyl);
+                sense_result(2'b10, regs_n.sel, regs_n.drv_cyl[regs_n.sel]);
                 push2(regs_n.st0, regs_n.pcn);
             end
         endcase
@@ -330,16 +328,25 @@ module fdc765 import periph_pkg::*; (
             regs_n.op_ticks = regs_n.op_ticks + 5'd1;
         end
         if (regs_n.op == OP_RESET && regs_n.op_ticks >= RESET_TICKS) begin
-            drive_t [3:0] drv;
-            drv = regs_n.drv;
+            logic [3:0][7:0] cyl, sector;
+            logic [3:0]      head, ready, motor;
+            cyl = regs_n.drv_cyl;
+            head = regs_n.drv_head;
+            sector = regs_n.drv_sector;
+            ready = regs_n.drv_ready;
+            motor = regs_n.drv_motor;
             regs_n = REGS_RESET;
-            regs_n.drv = drv;
+            regs_n.drv_cyl = cyl;
+            regs_n.drv_head = head;
+            regs_n.drv_sector = sector;
+            regs_n.drv_ready = ready;
+            regs_n.drv_motor = motor;
             sense_result(2'b11, 2'd0, 8'd0);
             regs_n.irq = 1'b1;
             regs_n.mrq = 1'b1;
         end
         else if (regs_n.op == OP_SEEK) begin
-            regs_n.drv[regs_n.sel].cyl = regs_n.op_c;
+            regs_n.drv_cyl[regs_n.sel] = regs_n.op_c;
             sense_result(2'b00, regs_n.sel, regs_n.op_c);
             regs_n.irq = 1'b1;
             regs_n.op = OP_NONE;
@@ -350,7 +357,7 @@ module fdc765 import periph_pkg::*; (
 
     // Interrupt code ic (00 normal, 01 abnormal, 10 invalid, 11 ready changed)
     function automatic void sense_result(logic [1:0] ic, logic [1:0] d, logic [7:0] pcn);
-        regs_n.st0 = {ic, 3'b000, regs_n.drv[d].head, d};
+        regs_n.st0 = {ic, 3'b000, drive_bit(regs_n.drv_head, d), d};
         regs_n.pcn = pcn;
     endfunction
 
@@ -396,8 +403,27 @@ module fdc765 import periph_pkg::*; (
         regs_n.st2 = 8'h00;
         push7(regs_n.st0, 8'h00, 8'h00, regs_n.op_c, regs_n.op_h, last_r, regs_n.op_n);
         regs_n.op = OP_NONE;
-        regs_n.drv[regs_n.sel].sector = (last_r < disk_sectors) ? last_r : disk_sectors;
+        regs_n.drv_sector[regs_n.sel] = (last_r < disk_sectors) ? last_r : disk_sectors;
         regs_n.irq = 1'b1;
+    endfunction
+
+    // Bit d of a per-drive vector. A variable-index bit select inside a concatenation
+    // crashes the Vivado 2022.2 simulator compiler (xelab --O1 and above).
+    function automatic logic drive_bit(logic [3:0] v, logic [1:0] d);
+        unique case (d)
+            2'd0: begin
+                return v[0];
+            end
+            2'd1: begin
+                return v[1];
+            end
+            2'd2: begin
+                return v[2];
+            end
+            default: begin
+                return v[3];
+            end
+        endcase
     endfunction
 
     // Result Bytes
