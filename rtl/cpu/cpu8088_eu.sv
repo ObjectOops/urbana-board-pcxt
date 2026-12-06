@@ -87,6 +87,8 @@ module cpu8088_eu import cpu8088_pkg::*; (
     localparam mp_t NMI_ENTRY = '{ar: 9'h100, cr: 4'h1};
     localparam mp_t INTR_ENTRY = '{ar: 9'h100, cr: 4'h2};
 
+    localparam logic [7:0] OPCODE_POP_SS = 8'h17;
+
     // Register Stores and Working Copies
     regs_t regs, regs_n;
     logic [2:0] qlen_n;     // Queue length after this cycle's pops and flushes
@@ -358,6 +360,11 @@ module cpu8088_eu import cpu8088_pkg::*; (
         regs_n.skip_rni = 1'b0;
         regs_n.eu_state = RUN;
         regs_n.use_mem = 1'b0;
+        // POP SS holds off INTR until one more instruction has run, so that a POP SS
+        // and the SP load after it are never split by an interrupt. MOV SS does not.
+        if (regs_n.ir == OPCODE_POP_SS) begin
+            regs_n.inhibit = 1'b1;
+        end
         if (regs_n.grp.g_modrm) begin
             regs_n.carry_gate = 1'b0;
             regs_n.modrm = modrm_in;

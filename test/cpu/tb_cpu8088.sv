@@ -3,6 +3,8 @@
 // The testbench owns the clock, a 1 MB memory, and the per-cycle and final
 // comparisons. The driver loads one test through the command port, starts it, waits
 // for done, and reads results back. Commands take no simulation time, except RUN.
+// A program test (OP_PROGRAM) runs for a fixed number of cycles with a schedule for
+// the INTR and NMI pins, an INTA vector, and wait states.
 module tb_cpu8088 import cpu8088_pkg::*; (
     input  logic        cmd_stb,   // Every change executes one command
     input  logic [3:0]  cmd_op,
@@ -29,8 +31,21 @@ module tb_cpu8088 import cpu8088_pkg::*; (
         OP_EXPREG,  // Expected final register addr (MOO order) = data
         OP_EXPMEM,  // Expected final memory byte at addr = data
         OP_RUN,     // Run the test, then set done
-        OP_READ     // Read a result, rd_data = result item addr, see read_item
+        OP_READ,    // Read a result, rd_data = result item addr, see read_item
+        OP_PROGRAM, // Program test: cycles, vector, options, and wait states, see prog_t
+        OP_EVENT    // Pin levels from cycle addr on, data[0] = INTR, data[1] = NMI
     } op_t;
+
+    // Settings of a program test, packed the same way by run_moo.cpp. cycles = 0 is a
+    // SingleStepTests test.
+    typedef struct packed {
+        logic [7:0]  wait_mem; // Wait states in every memory and code cycle
+        logic [7:0]  wait_io;  // Wait states in every I/O and INTA cycle
+        logic [6:0]  opts_unused;
+        logic        iack;     // INTR goes low in the cycle after the first INTA transfer
+        logic [7:0]  vector;   // Data of the second INTA cycle
+        logic [15:0] cycles;
+    } prog_t;
 
     typedef enum logic [7:0] { // First failure, keep in step with run_moo.cpp
         F_NONE, F_TSTATE, F_ALE, F_STATUS, F_SEG, F_MEM, F_IO, F_ADDR, F_DATA,
@@ -66,6 +81,7 @@ module tb_cpu8088 import cpu8088_pkg::*; (
     localparam int MAX_CYC = 8192;   // Longest suite test is about 3800 cycles
     localparam int MAX_RUN = 20000;  // Timeout in cycles
     localparam int MAX_MEM = 4096;   // Memory bytes per test
+    localparam int MAX_EV = 64;      // Pin events per test
     localparam int REG_IP = 12;
     localparam int REG_FLAGS = 13;
 
@@ -88,11 +104,27 @@ module tb_cpu8088 import cpu8088_pkg::*; (
     int          nexp_mem;
     cyc_t        act_cyc [MAX_CYC];
     dbg_t        act_dbg [MAX_CYC];
+    prog_t       prog;
+    logic [19:0] ev_cycle [MAX_EV];
+    logic [1:0]  ev_pins [MAX_EV];  // NMI and INTR
+    int          nev;
 
     // Memory and the addresses to zero before the next test
     logic [7:0]  mem [1 << 20];
     logic [19:0] touched [MAX_MEM];
     int          ntouched;
+
+    // Interrupt Controller and Wait-State Stand-Ins
+    logic       intr, nmi, ready;
+    logic       inta_second;        // The next INTA cycle is the second of a pair
+    logic       ack_pending;        // Drop INTR at the start of the next cycle
+    int         waited;             // Wait states inserted in this bus cycle
+
+    // What the bus did in the cycle before the clock edge, applied after it so that no
+    // input of the core changes while it is sampled
+    logic        edge_write, edge_fetch, edge_inta, edge_wait;
+    logic [19:0] edge_addr;
+    logic [7:0]  edge_wdata;
 
     // DUT
     logic       clk, rst;
@@ -116,11 +148,11 @@ module tb_cpu8088 import cpu8088_pkg::*; (
         .rst(rst),
         .bus(bus),
         .bus_rdata(bus_rdata),
-        .bus_ready(1'b1),
+        .bus_ready(ready),
         .qs(qs),
         .lock_n(lock_n),
-        .intr(1'b0),
-        .nmi(1'b0),
+        .intr(intr),
+        .nmi(nmi),
         .test_n(1'b0),
         .tp_in(tp_in),
         .tp_eu(tp_eu),
@@ -130,7 +162,7 @@ module tb_cpu8088 import cpu8088_pkg::*; (
     cpu8088_pins u_pins (
         .bus(bus),
         .bus_rdata(bus_rdata),
-        .bus_ready(1'b1),
+        .bus_ready(ready),
         .ale(ale),
         .status(status),
         .s43(s43),
@@ -146,7 +178,8 @@ module tb_cpu8088 import cpu8088_pkg::*; (
         .data(data)
     );
 
-    // Bus Responder: IN and INTA read FFh, code past the test's bytes reads 90h (NOP)
+    // Bus Responder: IN and the first INTA read FFh, the second INTA reads the vector,
+    // and code past the test's bytes reads 90h (NOP)
     always_comb begin
         unique case (bus.ctype)
             CODE: begin
@@ -155,10 +188,20 @@ module tb_cpu8088 import cpu8088_pkg::*; (
             MEMR: begin
                 bus_rdata = mem[bus.addr];
             end
+            INTA: begin
+                bus_rdata = inta_second ? prog.vector : 8'hFF;
+            end
             default: begin
                 bus_rdata = 8'hFF;
             end
         endcase
+    end
+
+    // Wait states: READY is low for the first wait_io or wait_mem T3 and Tw cycles
+    always_comb begin
+        int n;
+        n = (bus.ctype inside {IOR, IOW, INTA}) ? int'(prog.wait_io) : int'(prog.wait_mem);
+        ready = !(bus.tstate inside {T3, TW}) || waited >= n;
     end
 
     initial begin
@@ -177,6 +220,14 @@ module tb_cpu8088 import cpu8088_pkg::*; (
         nexp = 0;
         nexp_mem = 0;
         ntouched = 0;
+        prog = '0;
+        prog.vector = 8'hFF;
+        nev = 0;
+        intr = 1'b0;
+        nmi = 1'b0;
+        inta_second = 1'b0;
+        ack_pending = 1'b0;
+        waited = 0;
         for (int i = 0; i < (1 << 20); i++) begin
             mem[i] = '0;
         end
@@ -193,6 +244,9 @@ module tb_cpu8088 import cpu8088_pkg::*; (
                 nqueue = 0;
                 nexp = 0;
                 nexp_mem = 0;
+                prog = '0;
+                prog.vector = 8'hFF;
+                nev = 0;
                 done = 1'b0;
             end
             OP_MEM: begin
@@ -229,6 +283,16 @@ module tb_cpu8088 import cpu8088_pkg::*; (
             OP_READ: begin
                 rd_data = read_item(cmd_addr);
             end
+            OP_PROGRAM: begin
+                prog = prog_t'(cmd_data[47:0]);
+            end
+            OP_EVENT: begin
+                if (nev < MAX_EV) begin
+                    ev_cycle[nev] = cmd_addr;
+                    ev_pins[nev] = cmd_data[1:0];
+                    nev++;
+                end
+            end
             default: begin
             end
         endcase
@@ -249,6 +313,11 @@ module tb_cpu8088 import cpu8088_pkg::*; (
             $dumpvars(0, u_core);
         end
 
+        intr = 1'b0;
+        nmi = 1'b0;
+        inta_second = 1'b0;
+        ack_pending = 1'b0;
+        waited = 0;
         rst = 1'b1;
         clock();
         rst = 1'b0;
@@ -276,14 +345,23 @@ module tb_cpu8088 import cpu8088_pkg::*; (
 
         // Recording starts at the first FIRST queue status and ends at the FIRST
         // status after all instruction bytes were read. That last cycle still runs
-        // but is not recorded.
+        // but is not recorded. A program test records every cycle from the first one
+        // and stops after prog.cycles cycles.
         k = 0;
         bytes_read = 0;
         started = 1'b0;
         finished = 1'b0;
         for (int c = 0; c < MAX_RUN && !finished; c++) begin
+            apply_pins(c); // Well before the clock edge
             #4;
-            if (qs == QS_FIRST && bytes_read >= nbytes) begin
+            if (prog.cycles != '0) begin
+                if (c == int'(prog.cycles)) begin
+                    finished = 1'b1;
+                    break; // No further clock edge, the final state is that of the last cycle
+                end
+                started = 1'b1;
+            end
+            if (prog.cycles == '0 && qs == QS_FIRST && bytes_read >= nbytes) begin
                 finished = 1'b1;
             end
             else begin
@@ -309,6 +387,7 @@ module tb_cpu8088 import cpu8088_pkg::*; (
             bus_edge();
             clk = 1'b1;
             #1;
+            bus_update();
             if (started && !finished && k <= MAX_CYC) begin
                 sample_dbg(k - 1);
             end
@@ -349,14 +428,45 @@ module tb_cpu8088 import cpu8088_pkg::*; (
         clk = 1'b0;
     endtask
 
-    // Memory write and code fetch count, at the end of the transfer cycle
-    task automatic bus_edge();
-        if (xfer && bus.ctype == MEMW) begin
-            write_mem(bus.addr, bus.wdata);
+    // Pin levels of cycle c: the INTR drop after an INTA, then the events of this cycle
+    task automatic apply_pins(int c);
+        if (ack_pending) begin
+            intr = 1'b0;
+            ack_pending = 1'b0;
         end
-        if (xfer && bus.ctype == CODE && fetch_left > 0) begin
+        for (int i = 0; i < nev; i++) begin
+            if (int'(ev_cycle[i]) == c) begin
+                {nmi, intr} = ev_pins[i];
+            end
+        end
+    endtask
+
+    // Before the clock edge: note what the bus does in this cycle
+    task automatic bus_edge();
+        edge_write = xfer && bus.ctype == MEMW;
+        edge_fetch = xfer && bus.ctype == CODE;
+        edge_inta = xfer && bus.ctype == INTA;
+        edge_wait = bus.tstate inside {T3, TW} && !ready;
+        edge_addr = bus.addr;
+        edge_wdata = bus.wdata;
+    endtask
+
+    // After the clock edge: memory write, code fetch count, INTA pair, and wait states.
+    // Changing these before the edge would race with the core sampling bus_rdata and ready.
+    task automatic bus_update();
+        if (edge_write) begin
+            write_mem(edge_addr, edge_wdata);
+        end
+        if (edge_fetch && fetch_left > 0) begin
             fetch_left--;
         end
+        if (edge_inta) begin
+            if (!inta_second && prog.iack) begin
+                ack_pending = 1'b1;
+            end
+            inta_second = !inta_second;
+        end
+        waited = edge_wait ? waited + 1 : 0;
     endtask
 
     task automatic write_mem(logic [19:0] a, logic [7:0] b);

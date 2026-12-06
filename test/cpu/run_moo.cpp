@@ -1,6 +1,8 @@
 // SingleStepTests 8088 runner for the RTL. It loads MOO tests one at a time into
 // tb_cpu8088 through XSI, starts each test, and reports pass and fail counts per file.
 // With several files and --jobs above 1 it runs one worker process per file.
+// A file X.MOO.gz with a companion X.pins holds program tests: each runs a fixed
+// number of cycles with an INTR and NMI schedule (format in the header of X.pins).
 //
 // Usage (from the build directory):
 //   run_moo [options] (FILE.MOO.gz | OPCODE)...
@@ -19,6 +21,7 @@
 #include "xsi_loader.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -44,7 +47,7 @@ namespace {
 // Command port of tb_cpu8088.sv, keep in step
 enum Op : uint32_t {
     OP_NOP, OP_CLEAR, OP_MEM, OP_REG, OP_QUEUE, OP_FETCHES, OP_NBYTES,
-    OP_EXPCYC, OP_EXPREG, OP_EXPMEM, OP_RUN, OP_READ
+    OP_EXPCYC, OP_EXPREG, OP_EXPMEM, OP_RUN, OP_READ, OP_PROGRAM, OP_EVENT
 };
 
 enum Fail : uint32_t {
@@ -110,6 +113,43 @@ struct Cyc {
     }
 };
 
+// One line of a .pins file: INDEX CYCLES VECTOR(hex) FLAGS WAIT_IO WAIT_MEM [CYCLE:INTR:NMI ...]
+struct Pins {
+    uint32_t cycles = 0, vector = 0xFF, opts = 0, wait_io = 0, wait_mem = 0;
+    std::vector<std::array<uint32_t, 3>> events; // Cycle, INTR, NMI
+
+    // OP_PROGRAM data, packed as prog_t in tb_cpu8088.sv. Only option bit 0 reaches the testbench.
+    uint64_t pack() const {
+        return uint64_t(cycles & 0xFFFF) | uint64_t(vector & 0xFF) << 16 | uint64_t(opts & 1) << 24
+             | uint64_t(wait_io & 0xFF) << 32 | uint64_t(wait_mem & 0xFF) << 40;
+    }
+};
+
+// Pins of the tests of path, by test index. Empty when path has no .pins file.
+std::map<uint32_t, Pins> read_pins(const std::string& path) {
+    std::map<uint32_t, Pins> all;
+    std::ifstream f(path.substr(0, path.rfind(".MOO")) + ".pins");
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.empty() || line[0] == '#') {
+            continue;
+        }
+        std::istringstream s(line);
+        uint32_t idx = 0;
+        Pins p;
+        s >> idx >> p.cycles >> std::hex >> p.vector >> std::dec >> p.opts >> p.wait_io >> p.wait_mem;
+        std::string ev;
+        while (s >> ev) {
+            unsigned c, i, n;
+            if (std::sscanf(ev.c_str(), "%u:%u:%u", &c, &i, &n) == 3) {
+                p.events.push_back({c, i, n});
+            }
+        }
+        all[idx] = p;
+    }
+    return all;
+}
+
 struct Options {
     std::string self;
     std::string suite;
@@ -157,8 +197,8 @@ public:
         design_.run(10);
     }
 
-    // Load one test, run it, and return the first failure
-    Result run(const Moo::Reader::Test& t) {
+    // Load one test, run it, and return the first failure. p is null for a SingleStepTests test.
+    Result run(const Moo::Reader::Test& t, const Pins* p) {
         command(OP_CLEAR);
         for (const auto& r : t.init_state.ram) {
             command(OP_MEM, r.address & 0xFFFFF, r.value);
@@ -171,8 +211,14 @@ public:
             command(OP_QUEUE, 0, t.init_state.queue.bytes[i]);
         }
         const size_t nb = t.bytes.size();
-        command(OP_FETCHES, 0, nb - std::min(nb, nq));
+        command(OP_FETCHES, 0, p ? 0xFFFF : nb - std::min(nb, nq)); // A program fetches only from memory
         command(OP_NBYTES, 0, nb);
+        if (p) {
+            command(OP_PROGRAM, 0, p->pack());
+            for (const auto& ev : p->events) {
+                command(OP_EVENT, ev[0], (ev[2] ? 2 : 0) | (ev[1] ? 1 : 0));
+            }
+        }
         for (size_t k = 0; k < t.cycles.size(); k++) {
             command(OP_EXPCYC, static_cast<uint32_t>(k), Cyc::from_moo(t.cycles[k]).pack());
         }
@@ -263,13 +309,21 @@ std::string base_name(const std::string& path) {
     return p == std::string::npos ? path : path.substr(p + 1);
 }
 
-// Cycle table in the columns of ref_model.py --trace, plus a detail line per mismatch
-void print_test(std::ostream& out, Bench& b, const Moo::Reader::Test& t, const Result& r) {
+// Cycle table with the RTL's internal state, plus a detail line per mismatch
+void print_test(std::ostream& out, Bench& b, const Moo::Reader::Test& t, const Pins* p, const Result& r) {
     out << "test " << t.index << ": " << t.name << "  bytes:";
     for (uint8_t x : t.bytes) {
         out << ' ' << hex(x, 2);
     }
     out << "\n";
+    if (p) {
+        out << "program test: " << p->cycles << " cycles, vector " << hex(p->vector, 2) << ", options " << p->opts
+            << ", wait states io " << p->wait_io << " mem " << p->wait_mem << ", events (cycle:intr:nmi)";
+        for (const auto& ev : p->events) {
+            out << ' ' << ev[0] << ':' << ev[1] << ':' << ev[2];
+        }
+        out << "\n";
+    }
     if (!r.pass) {
         out << "first failure: " << FAIL_NAME[std::min<uint32_t>(r.field, F_TIMEOUT)];
         if (r.field == F_REG) {
@@ -343,6 +397,7 @@ void print_test(std::ostream& out, Bench& b, const Moo::Reader::Test& t, const R
 bool run_file(std::ostream& out, Bench& b, const Options& o, const std::string& path) {
     Moo::Reader reader;
     reader.AddFromFile(path);
+    const std::map<uint32_t, Pins> pins = read_pins(path);
     long total = 0, passed = 0;
     bool shown = false;
     long first_fail = -1;
@@ -356,13 +411,15 @@ bool run_file(std::ostream& out, Bench& b, const Options& o, const std::string& 
             break;
         }
         total++;
+        const auto pit = pins.find(t.index);
+        const Pins* p = pit == pins.end() ? nullptr : &pit->second;
         Result r;
         if (t.cycles.size() >= static_cast<size_t>(MAX_CYC)) {
             r.field = F_COUNT;
             out << "test " << t.index << ": " << t.cycles.size() << " cycles exceed the testbench buffer\n";
         }
         else {
-            r = b.run(t);
+            r = b.run(t, p);
         }
         if (r.pass) {
             passed++;
@@ -372,7 +429,7 @@ bool run_file(std::ostream& out, Bench& b, const Options& o, const std::string& 
             first_field = FAIL_NAME[std::min<uint32_t>(r.field, F_TIMEOUT)];
         }
         if ((!r.pass && !shown) || (o.test >= 0 && o.verbose)) {
-            print_test(out, b, t, r);
+            print_test(out, b, t, p, r);
             shown = true;
         }
     }

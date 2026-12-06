@@ -6,6 +6,8 @@
 #   make run ARGS="--limit 100 90 88 89"   run opcodes, or the whole suite without opcodes
 #   make run ARGS="--test 17 -v 38"        one test, printed in full
 #   make run ARGS="--vcd --test 17 38"     one test, waveform in build/cpu8088.vcd
+#   make irq                               interrupt and HLT tests (irq/irq.MOO.gz with irq/irq.pins)
+#   make irq ARGS="--test 3 -v"            one of them, printed in full
 #   make clean
 
 ifeq ($(OS),Windows_NT)
@@ -68,12 +70,15 @@ XELAB_FLAGS := tb_cpu8088 -L blk_mem_gen_v8_4_5 --timescale 1ns/1ps -dll --nolog
 ZLIB := adler32 compress crc32 deflate gzclose gzlib gzread gzwrite infback inffast inflate inftrees trees uncompr zutil
 ZLIB_OBJ := $(addprefix $(B)/obj/,$(addsuffix .o,$(ZLIB)))
 
-.PHONY: all run clean
+.PHONY: all run irq clean
 
 all: $(B)/cpu_fast.stamp $(B)/cpu_debug.stamp $(ROM_FILES) $(B)/run_moo$(EXE)
 
 run: all
 	cd $(B) && $(RUN_ENV) $(RUN_DIR)run_moo$(EXE) --suite $(R)/test/suite/v2_binary $(ARGS)
+
+irq: all
+	cd $(B) && $(RUN_ENV) $(RUN_DIR)run_moo$(EXE) $(ARGS) $(R)/test/cpu/irq/irq.MOO.gz
 
 clean:
 	$(call RMDIR,$(B))

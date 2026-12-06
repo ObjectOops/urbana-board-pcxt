@@ -1,0 +1,22 @@
+# Pin schedule of the program tests in irq.MOO.gz, one line per test (generated file).
+# INDEX CYCLES VECTOR(hex) OPTIONS WAIT_IO WAIT_MEM [CYCLE:INTR:NMI ...]
+# CYCLES: cycles to run and record, from the first cycle after the state load.
+# VECTOR: data of the second INTA cycle (the first reads FFh).
+# OPTIONS bit 0: INTR goes low in the cycle after the first INTA transfer. Other bits: unused here.
+# WAIT_IO, WAIT_MEM: wait states in each I/O or INTA cycle, and in each memory or code cycle.
+# CYCLE:INTR:NMI: pin levels from that cycle on.
+0 220 08 3 0 0 40:1:0
+1 320 08 3 0 0 30:1:0
+2 200 08 1 0 0 0:1:0
+3 160 08 1 0 0 0:1:0
+4 260 08 3 0 0 100:1:0
+5 240 08 3 0 0 90:1:0
+6 300 08 3 1 2 120:1:0
+7 220 08 0 0 0 30:1:0 80:0:1 84:1:0
+8 330 08 0 0 0 20:0:1 150:0:0 170:0:1
+9 300 08 1 0 0 30:1:1 40:1:0
+10 400 08 0 0 0
+11 700 08 0 0 0
+12 900 08 3 0 0 120:1:0
+13 260 09 3 1 0 50:1:0
+14 200 08 1 0 0 50:1:0

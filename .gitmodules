@@ -3,3 +3,4 @@
 	url = https://github.com/SingleStepTests/8088
 [submodule "test/zlib"]
 	path = test/zlib
+	url = https://github.com/madler/zlib
