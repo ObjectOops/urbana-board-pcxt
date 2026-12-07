@@ -10,6 +10,7 @@ bd/*/ip/*/*
 
 ip/*/*
 !ip/*/*.xci
+!ip/*/*.prj
 
 scripts/conf/
 reference/
