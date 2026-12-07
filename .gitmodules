@@ -4,3 +4,6 @@
 [submodule "test/zlib"]
 	path = test/zlib
 	url = https://github.com/madler/zlib
+[submodule "realdigital"]
+	path = realdigital
+	url = https://github.com/RealDigitalOrg/VivadoIP
