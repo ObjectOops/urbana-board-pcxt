@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 // Interactive BIOS testbench for the PC/XT system, driven through XSI by run_bios.cpp.
-// The testbench owns the clock, the RAM, the BIOS ROM, and the CGA stand-in. The driver
+// The testbench owns the clock, the RAM, and the BIOS ROM; the CGA card and the capture
+// side of the scan converter are the synthesis RTL. The driver
 // loads the ROM, resets the system, and then alternates RUN commands with reads of the
 // screen and the I/O log. Every command sets done when it has finished; only RESET and
 // RUN take simulation time.
@@ -19,7 +20,7 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         OP_ROM,    // ROM byte, rom[addr] = data
         OP_MEM,    // RAM byte, ram[addr] = data
         OP_CONFIG, // data[6:0] = RAM size in 16 KB blocks, data[9:8] = I/O log mode,
-                   // data[23:16] = switches SW1
+                   // data[23:16] = switches SW1, data[24] = CGA wait states off
         OP_RESET,  // Clear RAM, then reset the system for a few cycles
         OP_RUN,    // Run data CPU cycles
         OP_READ,   // rd_data = item addr, see read_item
@@ -39,6 +40,8 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
     localparam logic [31:0] RD_LOGLEN = 32'h1003;  // I/O log entries, and lost entries
     localparam logic [31:0] RD_LOGPOP = 32'h1004;  // Oldest I/O log entry, removed
     localparam logic [31:0] RD_CPU = 32'h1005;     // Bus address and T-state
+    localparam logic [31:0] RD_FB = 32'h10000;     // Up to 1257Fh: frame buffer words 2i (low
+                                                   // half) and 2i + 1, see cga_scan
 
     localparam int LOG_DEPTH = 4096;
     localparam int KEY_DEPTH = 64;
@@ -51,6 +54,8 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
     logic [6:0]  ram_size;
     logic [7:0]  switches;
     logic [1:0]  log_mode;
+    logic        cga_wait_en;
+    logic [31:0] vram_writes;
     logic [63:0] cycles;
     logic        vcd_open;
 
@@ -66,6 +71,11 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
     logic        clk, rst;
     logic [19:0] mem_addr;
     logic [7:0]  mem_wdata, ram_rdata, vram_rdata, rom_rdata, cga_rdata;
+    logic [3:0]  cga_phase;
+    logic        pix_valid, pix_wide;
+    logic [6:0]  pix_col;
+    logic [9:0]  pix_line;
+    logic [15:0][3:0] pix;
     logic        ram_rd, ram_wr, vram_rd, vram_wr;
     io_req_t     cga_io;
     cpu_bus_t    cpu_bus;
@@ -94,6 +104,8 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         .rom_rdata(rom_rdata),
         .cga_io(cga_io),
         .cga_rdata(cga_rdata),
+        .cga_phase(cga_phase),
+        .cga_wait_en(cga_wait_en),
         .kbd_valid(kbd_valid),
         .kbd_data(kbd_data),
         .kbd_pop(kbd_pop),
@@ -113,7 +125,7 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         .io_trace(io_trace)
     );
 
-    cga_stub u_cga (
+    cga u_cga (
         .clk(clk),
         .ce(1'b1),
         .rst(rst),
@@ -122,8 +134,40 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         .vram_wdata(mem_wdata),
         .vram_rdata(vram_rdata),
         .io(cga_io),
-        .io_rdata(cga_rdata)
+        .io_rdata(cga_rdata),
+        .dot_phase(cga_phase),
+        .pix_valid(pix_valid),
+        .pix_col(pix_col),
+        .pix_line(pix_line),
+        .pix_wide(pix_wide),
+        .pix(pix)
     );
+
+    // Capture side only; the video side is held in reset
+    cga_scan u_scan (
+        .clk(clk),
+        .ce(1'b1),
+        .pix_valid(pix_valid),
+        .pix_col(pix_col),
+        .pix_line(pix_line),
+        .pix_wide(pix_wide),
+        .pix(pix),
+        .win_col(7'd14),
+        .win_line(10'd2),
+        .vclk(clk),
+        .vrst(1'b1),
+        .rgb(),
+        .hsync_n(),
+        .vsync_n(),
+        .de()
+    );
+
+    // Video RAM write count, tells the driver to redraw
+    always @(posedge clk) begin
+        if (!rst && vram_wr) begin
+            vram_writes++;
+        end
+    end
 
     // RAM and ROM: combinational read, write at the end of the transfer cycle. Plain
     // always blocks, because the commands also write these variables.
@@ -173,6 +217,8 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         ram_size = 7'd40;
         switches = 8'h6D;
         log_mode = LOG_OFF;
+        cga_wait_en = 1'b1;
+        vram_writes = '0;
         cycles = '0;
         vcd_open = 1'b0;
         log_head = 0;
@@ -184,6 +230,16 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
             rom[i] = 8'hFF;
         end
         clear_ram();
+        // Video RAM and frame buffer: cleared at time 0 so that the driver never reads X.
+        // The card keeps them through reset.
+        for (int i = 0; i < 8192; i++) begin
+            u_cga.vram_even[i] = '0;
+            u_cga.vram_odd[i] = '0;
+        end
+        for (int i = 0; i < 9600; i++) begin
+            u_scan.fb0[i] = '0;
+            u_scan.fb1[i] = '0;
+        end
     end
 
     // Command Execution
@@ -200,6 +256,7 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
                 ram_size = (cmd_data[6:0] > 7'd46) ? 7'd46 : cmd_data[6:0];
                 log_mode = cmd_data[9:8];
                 switches = cmd_data[23:16];
+                cga_wait_en = !cmd_data[24];
             end
             OP_RESET: begin
                 clear_ram();
@@ -265,9 +322,13 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         logic [63:0] v;
         v = '0;
         if (item < 32'h0800) begin
-            for (int i = 0; i < 8; i++) begin
-                v[8 * i +: 8] = u_cga.vram[{item[10:0], 3'(i)}];
+            for (int i = 0; i < 8; i += 2) begin
+                v[8 * i +: 8] = u_cga.vram_even[{item[10:0], 2'(i / 2)}];
+                v[8 * i + 8 +: 8] = u_cga.vram_odd[{item[10:0], 2'(i / 2)}];
             end
+        end
+        else if (item >= RD_FB && item < RD_FB + 32'd9600) begin
+            v = {u_scan.fb1[item - RD_FB], u_scan.fb0[item - RD_FB]};
         end
         else begin
             unique case (item)
@@ -275,11 +336,11 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
                     v = cycles;
                 end
                 RD_CGA: begin
-                    v = {u_cga.regs.crtc[15], u_cga.regs.crtc[14], u_cga.regs.crtc[13], u_cga.regs.crtc[12],
-                         u_cga.regs.crtc[11], u_cga.regs.crtc[10], u_cga.regs.color, u_cga.regs.mode};
+                    v = {u_cga.regs.crtc.r[15], u_cga.regs.crtc.r[14], u_cga.regs.crtc.r[13], u_cga.regs.crtc.r[12],
+                         u_cga.regs.crtc.r[11], u_cga.regs.crtc.r[10], u_cga.regs.color, u_cga.regs.mode};
                 end
                 RD_VWRITES: begin
-                    v = 64'(u_cga.regs.vram_writes);
+                    v = 64'(vram_writes);
                 end
                 RD_LOGLEN: begin
                     v = {32'(log_lost), 32'(log_len)};

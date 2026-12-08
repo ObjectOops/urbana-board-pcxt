@@ -1,6 +1,6 @@
 # Interactive BIOS simulation
 
-`tb_pcxt.sv` runs the whole PC/XT system (`rtl/periph/pcxt_system.sv`: 8088 core, system bus, and peripherals) with testbench RAM, the BIOS ROM, and `cga_stub.sv` in place of the CGA card. `run_bios.cpp` drives it through XSI: it loads the ROM, runs the system in batches of CPU cycles, draws the CGA text screen in the console with ANSI colors, and sends host keystrokes to the keyboard as XT scancodes.
+`tb_pcxt.sv` runs the whole PC/XT system (`rtl/periph/pcxt_system.sv`: 8088 core, system bus, and peripherals) with testbench RAM and the BIOS ROM, plus the CGA card (`rtl/video/cga.sv`) and the capture side of the scan converter (`rtl/video/cga_scan.sv`). `run_bios.cpp` drives it through XSI: it loads the ROM, runs the system in batches of CPU cycles, draws the CGA text screen in the console with ANSI colors, and sends host keystrokes to the keyboard as XT scancodes.
 
 The default ROM is `roms/GLABIOS_0.4.0_8X.ROM` (GLaBIOS, GPLv3, see `roms/README.md`).
 
@@ -13,6 +13,7 @@ make[.bat] run                                boot with the memory test
 make[.bat] run ARGS="--headless --cycles 2000000"   speed check, prints the final screen
 make[.bat] run ARGS="--vcd 100000 2000"       waveform of the batches around cycles 100000 to 102000
 make[.bat] run ARGS="--wdb pcxt.wdb --cycles 50000"   Vivado waveform database of a short run
+make[.bat] run ARGS="--headless --cycles 6000000 --frame boot.ppm"   picture of the CGA output at the end
 ```
 
 Ctrl+] quits. The console must support ANSI escape codes (Windows Terminal or Windows 10+ console).
@@ -31,4 +32,6 @@ Ctrl+] quits. The console must support ANSI escape codes (Windows Terminal or Wi
 | `--io-log FILE` | Logs accesses to unmapped I/O ports (cycle, direction, port, data) |
 | `--io-log-all` | With `--io-log`: logs every I/O access |
 | `--vcd FROM N` | Dumps `pcxt.vcd` for the batches that overlap cycles FROM to FROM+N (debug snapshot) |
+| `--no-cga-waits` | No CGA video RAM wait states (for comparisons with emulators that have none) |
+| `--frame FILE` | At exit, writes the captured CGA picture as a 640x480 PPM, as the board's HDMI output shows it |
 | `--wdb FILE` | Writes a Vivado waveform database of every signal for the whole run (debug snapshot); keep the run short with `--cycles` |

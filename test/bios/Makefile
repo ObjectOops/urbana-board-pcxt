@@ -66,10 +66,13 @@ SV := \
     $(ROOT)/rtl/periph/pit8253.sv \
     $(ROOT)/rtl/periph/ppi8255.sv \
     $(ROOT)/rtl/periph/pcxt_system.sv \
-    cga_stub.sv \
+    $(ROOT)/rtl/video/video_pkg.sv \
+    $(ROOT)/rtl/video/vga_timing.sv \
+    $(ROOT)/rtl/video/cga.sv \
+    $(ROOT)/rtl/video/cga_scan.sv \
     tb_pcxt.sv
 IP_SIM := $(ROOT)/ip/ucode_rom/sim/ucode_rom.v
-ROM_FILES := $(B)/pla.mem $(B)/xlat.mem $(B)/group.mem $(B)/ucode_rom.mif
+ROM_FILES := $(B)/pla.mem $(B)/xlat.mem $(B)/group.mem $(B)/cga_font.mem $(B)/ucode_rom.mif
 # xelab optimization level. Run "make clean" after changing it, the snapshots do not
 # depend on it. Vivado 2022.2 xelab crashes at --O1 and above (EXCEPTION_ACCESS_VIOLATION,
 # exit code 0) on some constructs, which the RTL avoids: a cast of a vector to a local enum
@@ -110,6 +113,9 @@ $(B)/bios_debug.stamp: $(B)/xvlog.stamp
 
 # $readmemh and the ROM model read their files from the run directory
 $(B)/%.mem: $(ROOT)/rtl/cpu/roms/%.mem | $(B)
+	$(call COPY,$<,$@)
+
+$(B)/cga_font.mem: $(ROOT)/rtl/video/roms/cga_font.mem | $(B)
 	$(call COPY,$<,$@)
 
 $(B)/ucode_rom.mif: $(ROOT)/ip/ucode_rom/ucode_rom.mif | $(B)

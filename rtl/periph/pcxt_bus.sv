@@ -10,6 +10,10 @@
 // PIT_PHASE and SLOW_PHASE set the phase of the PIT clock and of the slow tick at reset
 // (the cycle after reset is cycle 0): the first PIT clock comes in cycle
 // (3 - PIT_PHASE) mod 4, the first slow tick in cycle 16383 - SLOW_PHASE.
+//
+// CGA video RAM accesses wait for the card's memory slot: the number of wait states (3 to
+// 8) follows from the CGA dot clock phase at T2. cga_wait_en = 0 turns this off, as in
+// emulators without CGA wait states.
 module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
     parameter logic [1:0]  PIT_PHASE = 2'd2,
     parameter logic [13:0] SLOW_PHASE = 14'd0
@@ -35,6 +39,8 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
     output logic        vram_rd, vram_wr,
     input  logic [7:0]  vram_rdata,
     input  logic [7:0]  rom_rdata, // ROM byte at mem_addr[12:0]
+    input  logic [3:0]  cga_phase, // CGA dot clock count mod 16 at the start of this cycle
+    input  logic        cga_wait_en,
 
     // I/O devices
     output io_req_t     io,
@@ -99,6 +105,7 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
         logic [7:0]      wr_data;
         logic [1:0]      pit_phase;
         logic [13:0]     slow_cnt;
+        logic [3:0]      vram_wait; // CGA wait states left in this bus cycle
     } regs_t;
 
     function automatic regs_t regs_reset();
@@ -138,9 +145,16 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
 
         // READY. The motherboard adds one wait state to every I/O cycle: READY is low
         // until three cycles after T1, so the first T3 is followed by one Tw. The DMA
-        // holds READY low from S1 to DT2.
+        // holds READY low from S1 to DT2. A CGA memory access is held for the wait
+        // states set at T2, counted from T3.
         dma_ready = !(regs.dma_state inside {D_S1, D_S2, D_S3, D_S4, D_DT1, D_DT2});
-        bus_ready = dma_ready && (!is_io || regs.bus_cyc == 2'd3);
+        bus_ready = dma_ready && (!is_io || regs.bus_cyc == 2'd3) && regs.vram_wait == 4'd0;
+        if (cga_wait_en && bus.tstate == T2 && bus.ctype inside {CODE, MEMR, MEMW} && region == MEM_VRAM) begin
+            regs_n.vram_wait = cga_waits(cga_phase + 4'd1);
+        end
+        if (bus.tstate inside {T3, TW} && regs.vram_wait != 4'd0) begin
+            regs_n.vram_wait = regs.vram_wait - 4'd1;
+        end
         xfer = bus.tstate inside {T3, TW} && bus_ready;
 
         // CPU Phase: reads of this cycle, the write of the last transfer, and the bus
@@ -328,6 +342,15 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
         io_trace.mapped = io_dev != DEV_NONE;
         io_trace.data = io.wr ? regs.wr_data : bus_rdata;
     end
+
+    // CGA wait states for a memory access by dot clock phase. The card serves the CPU in a
+    // fixed slot of each 16-dot cycle: the wait is ((5 - phase) mod 16) + 9 dots, rounded
+    // up to CPU cycles of three dots.
+    function automatic logic [3:0] cga_waits(logic [3:0] phase);
+        logic [4:0] dots;
+        dots = {1'b0, 4'd5 - phase} + 5'd9;
+        return 4'((dots + 5'd2) / 5'd3);
+    endfunction
 
     // The XT decodes I/O address bits 9 to 0 only
     function automatic io_dev_t io_decode(logic [9:0] port);

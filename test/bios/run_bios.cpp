@@ -55,7 +55,7 @@ enum Op : uint32_t { OP_NOP, OP_ROM, OP_MEM, OP_CONFIG, OP_RESET, OP_RUN, OP_REA
 
 enum Item : uint32_t {
     RD_VRAM = 0x0000, RD_CYCLES = 0x1000, RD_CGA = 0x1001, RD_VWRITES = 0x1002,
-    RD_LOGLEN = 0x1003, RD_LOGPOP = 0x1004, RD_CPU = 0x1005
+    RD_LOGLEN = 0x1003, RD_LOGPOP = 0x1004, RD_CPU = 0x1005, RD_FB = 0x10000
 };
 
 const double CPU_HZ = 14318180.0 / 3.0;
@@ -73,6 +73,8 @@ struct Options {
     bool vcd = false;
     uint64_t vcd_from = 0, vcd_len = 0;
     std::string wdb;
+    bool cga_waits = true;
+    std::string frame;
 };
 
 // The testbench through its top-level ports
@@ -524,6 +526,12 @@ bool parse(int argc, char** argv, Options& o) {
         else if (a == "--wdb") {
             o.wdb = next();
         }
+        else if (a == "--no-cga-waits") {
+            o.cga_waits = false;
+        }
+        else if (a == "--frame") {
+            o.frame = next();
+        }
         else if (a == "--vcd") {
             o.vcd = true;
             o.vcd_from = std::stoull(next());
@@ -550,6 +558,34 @@ std::vector<uint8_t> load_file(const std::string& path) {
         throw std::runtime_error("cannot open " + path);
     }
     return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+// Writes the captured 640x240 CGA window as a 640x480 binary PPM, each line twice, as the
+// board's HDMI output shows it. Frame buffer: 240 lines of 80 words of 8 dots (4-bit RGBI,
+// leftmost dot in the low bits); RD_FB item i holds words 2i and 2i + 1 of a line-major order.
+void write_frame(Bench& b, const std::string& path) {
+    static const uint8_t RGB[16][3] = {
+        {0x00, 0x00, 0x00}, {0x00, 0x00, 0xAA}, {0x00, 0xAA, 0x00}, {0x00, 0xAA, 0xAA},
+        {0xAA, 0x00, 0x00}, {0xAA, 0x00, 0xAA}, {0xAA, 0x55, 0x00}, {0xAA, 0xAA, 0xAA},
+        {0x55, 0x55, 0x55}, {0x55, 0x55, 0xFF}, {0x55, 0xFF, 0x55}, {0x55, 0xFF, 0xFF},
+        {0xFF, 0x55, 0x55}, {0xFF, 0x55, 0xFF}, {0xFF, 0xFF, 0x55}, {0xFF, 0xFF, 0xFF}};
+    std::ofstream f(path, std::ios::binary);
+    if (!f) {
+        throw std::runtime_error("cannot write " + path);
+    }
+    f << "P6\n640 480\n255\n";
+    std::vector<uint8_t> line(640 * 3);
+    for (uint32_t y = 0; y < 240; y++) {
+        for (uint32_t k = 0; k < 40; k++) {
+            const uint64_t v = b.read(RD_FB + y * 40 + k);
+            for (int d = 0; d < 16; d++) {
+                const unsigned c = (v >> (4 * d)) & 0xF;
+                std::memcpy(&line[((k * 16) + d) * 3], RGB[c], 3);
+            }
+        }
+        f.write(reinterpret_cast<const char*>(line.data()), line.size());
+        f.write(reinterpret_cast<const char*>(line.data()), line.size());
+    }
 }
 
 // Writes the I/O log entries collected in the last batch
@@ -596,7 +632,7 @@ int main(int argc, char** argv) {
             b.command(OP_ROM, static_cast<uint32_t>(8192 - rom.size() + i), rom[i]);
         }
         const uint32_t log_mode = o.io_log.empty() ? 0 : (o.io_log_all ? 2 : 1);
-        b.command(OP_CONFIG, 0, (o.ram_kb / 16) | (log_mode << 8) | (o.switches << 16));
+        b.command(OP_CONFIG, 0, (o.ram_kb / 16) | (log_mode << 8) | (o.switches << 16) | ((o.cga_waits ? 0u : 1u) << 24));
         b.command(OP_RESET);
         if (o.skip_ram_test) {
             b.command(OP_MEM, 0x472, 0x34);
@@ -657,6 +693,10 @@ int main(int argc, char** argv) {
         std::printf("%s\n", status_line(total, wall).c_str());
         const uint64_t cpu = b.read(RD_CPU);
         std::printf("last bus address %05llX\n", static_cast<unsigned long long>(cpu & 0xFFFFF));
+        if (!o.frame.empty()) {
+            write_frame(b, o.frame);
+            std::printf("frame written to %s\n", o.frame.c_str());
+        }
     }
     catch (const std::exception& e) {
         std::printf("\x1b[0m\x1b[?25h\n");

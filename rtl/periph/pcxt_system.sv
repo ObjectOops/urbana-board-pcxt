@@ -17,9 +17,11 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
     input  logic [7:0]  vram_rdata,
     input  logic [7:0]  rom_rdata,
 
-    // CGA registers
+    // CGA registers and dot clock phase
     output io_req_t     cga_io,
     input  logic [7:0]  cga_rdata,
+    input  logic [3:0]  cga_phase,
+    input  logic        cga_wait_en, // CGA video RAM wait states, see pcxt_bus
 
     // Keyboard: kbd_pop takes kbd_data while kbd_valid
     input  logic        kbd_valid,
@@ -106,6 +108,8 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
         .vram_wr(vram_wr),
         .vram_rdata(vram_rdata),
         .rom_rdata(rom_rdata),
+        .cga_phase(cga_phase),
+        .cga_wait_en(cga_wait_en),
         .io(io),
         .io_dev(io_dev),
         .dma_rdata(dma_rdata),

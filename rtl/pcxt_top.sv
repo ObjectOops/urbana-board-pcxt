@@ -1,8 +1,8 @@
 // Top level for the Urbana Board.
 //
-// Bring-up stage (M1): the MicroBlaze with its USB and flash peripherals and the PC
+// Board bring-up version: the MicroBlaze with its USB and flash peripherals and the PC
 // register block, the PC clock, an HDMI test pattern (the 16 CGA colors), the seven-
-// segment displays, and a speaker test tone. The PC/XT system joins in later stages.
+// segment displays, and a speaker test tone. The PC/XT system is not connected yet.
 //
 // Buttons: BTN0 = PC reset, BTN1 = test tone, BTN3 = MicroBlaze reset.
 `include "pcxt_config.svh"
