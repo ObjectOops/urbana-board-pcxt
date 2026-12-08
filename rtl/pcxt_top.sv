@@ -1,12 +1,15 @@
-// Top level for the Urbana Board.
+// Top level for the Urbana Board: the PC/XT (8088, motherboard, CGA) with its memory, the
+// CGA picture on HDMI, the PC speaker on the audio jack, and the MicroBlaze with its USB
+// host and flash peripherals and the PC register block.
 //
-// Board bring-up version: the MicroBlaze with its USB and flash peripherals and the PC
-// register block, the PC clock, an HDMI test pattern (the 16 CGA colors), the seven-
-// segment displays, and a speaker test tone. The PC/XT system is not connected yet.
-//
-// Buttons: BTN0 = PC reset, BTN1 = test tone, BTN3 = MicroBlaze reset.
+// Buttons: BTN0 = PC reset, BTN3 = MicroBlaze (and DDR3) reset.
+// Seven-segment: display 1 = CPU bus address bits 19 to 4, display 0 = count of RAM reads
+// that missed their deadline (DDR3; always 0 with block RAM).
+// LEDs: 0 to 2 = clocks locked (system, PC, HDMI), 3 = memory ready (DDR3 calibrated),
+// 4 = PC in reset, 5 = speaker, 15 to 6 = MicroBlaze LED register.
+// Speaker volume: SW15 to SW12.
 `include "pcxt_config.svh"
-module pcxt_top import video_pkg::*; (
+module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
     input  logic        clk_100MHz,
     input  logic [3:0]  BTN,
     input  logic [15:0] SW,
@@ -38,6 +41,26 @@ module pcxt_top import video_pkg::*; (
     inout  wire  [3:0]  QSPI_DQ,
     inout  wire         QSPI_CS_B,
 
+`ifdef PCXT_MEM_DDR3
+    // DDR3 and its 100 MHz differential clock
+    input  logic        sys_clk_p,
+    input  logic        sys_clk_n,
+    inout  wire  [15:0] ddr3_dq,
+    inout  wire  [1:0]  ddr3_dqs_n,
+    inout  wire  [1:0]  ddr3_dqs_p,
+    output logic [12:0] ddr3_addr,
+    output logic [2:0]  ddr3_ba,
+    output logic        ddr3_ras_n,
+    output logic        ddr3_cas_n,
+    output logic        ddr3_we_n,
+    output logic        ddr3_reset_n,
+    output logic [0:0]  ddr3_ck_p,
+    output logic [0:0]  ddr3_ck_n,
+    output logic [0:0]  ddr3_cke,
+    output logic [1:0]  ddr3_dm,
+    output logic [0:0]  ddr3_odt,
+`endif
+
     // UART through the USB-JTAG bridge
     input  logic        UART_RXD,
     output logic        UART_TXD
@@ -46,6 +69,9 @@ module pcxt_top import video_pkg::*; (
     // (the PC/XT), clk_hdmi and clk_hdmi_x5 (pixel clock and five times it)
     logic clk_sys, clk_ref_200, sys_locked, clk_pc, pc_locked, clk_hdmi, clk_hdmi_x5, hdmi_locked;
     logic sys_aresetn;
+
+    // PC clock domain
+    logic        pc_por, pc_rst, ce, mem_ready;
 
     // PC register block (AXI4-Lite)
     logic [31:0] axi_awaddr, axi_wdata, axi_araddr, axi_rdata;
@@ -65,14 +91,32 @@ module pcxt_top import video_pkg::*; (
     logic        usb_rst;
     logic [31:0] usb_keycode0, usb_keycode1;
 
-    // Video
-    logic [9:0]  vx, vy;
-    logic        vde, hsync_n, vsync_n;
-    logic [23:0] pix_rgb;
+    // PC/XT system and memory
+    logic [19:0] mem_addr;
+    logic [7:0]  mem_wdata, ram_rdata, vram_rdata, rom_rdata, cga_rdata;
+    logic        ram_rd, ram_wr, ram_req, ram_ready, ram_late, vram_rd, vram_wr;
+    io_req_t     cga_io;
+    cpu_bus_t    cpu_bus;
+    io_trace_t   io_trace;
+    logic        speaker;
+    logic [1:0]  disk_drive;
+    logic [20:0] disk_offset;
+    logic        disk_rd, disk_wr;
+    logic [7:0]  disk_wdata;
+    logic        kbd_pop;
 
-    // Test tone
-    logic [15:0] tone_cnt = '0;
-    logic        tone = 1'b0;
+    // CGA
+    logic [3:0]       cga_phase;
+    logic             pix_valid, pix_wide;
+    logic [6:0]       pix_col;
+    logic [9:0]       pix_line;
+    logic [15:0][3:0] pix;
+    logic [23:0]      pix_rgb;
+    logic             vde, hsync_n, vsync_n;
+
+    // Display of the PC clock domain
+    logic [15:0] addr_shown = '0;
+    logic [15:0] late_count = '0;
 
     mb_block u_mb (
         .clk_100MHz(clk_100MHz),
@@ -149,6 +193,17 @@ module pcxt_top import video_pkg::*; (
         .locked(hdmi_locked)
     );
 
+    pcxt_clkrst u_clkrst (
+        .clk(clk_pc),
+        .locked(pc_locked),
+        .btn(BTN[0]),
+        .mb_rst(1'b0),
+        .mem_ready(mem_ready),
+        .por(pc_por),
+        .rst(pc_rst),
+        .ce(ce)
+    );
+
     pcxt_mmio u_mmio (
         .aclk(clk_sys),
         .aresetn(sys_aresetn),
@@ -174,14 +229,141 @@ module pcxt_top import video_pkg::*; (
         .led(mmio_led)
     );
 
-    vga_timing u_vga (
-        .clk(clk_hdmi),
-        .rst(!hdmi_locked),
-        .x(vx),
-        .y(vy),
-        .de(vde),
+    pcxt_system u_sys (
+        .clk(clk_pc),
+        .ce(ce),
+        .rst(pc_rst),
+        .ram_size(`PCXT_RAM_BLOCKS),
+        .switches(`PCXT_SWITCHES),
+        .mem_addr(mem_addr),
+        .mem_wdata(mem_wdata),
+        .ram_rd(ram_rd),
+        .ram_wr(ram_wr),
+        .ram_rdata(ram_rdata),
+        .ram_req(ram_req),
+        .ram_ready(ram_ready),
+        .ram_late(ram_late),
+        .vram_rd(vram_rd),
+        .vram_wr(vram_wr),
+        .vram_rdata(vram_rdata),
+        .rom_rdata(rom_rdata),
+        .cga_io(cga_io),
+        .cga_rdata(cga_rdata),
+        .cga_phase(cga_phase),
+        .cga_wait_en(1'b1),
+        .kbd_valid(1'b0),
+        .kbd_data(8'h00),
+        .kbd_pop(kbd_pop),
+        .speaker(speaker),
+        .disk_present(4'b0000),
+        .disk_wp(4'b0000),
+        .disk_cyls(8'd40),
+        .disk_heads(2'd2),
+        .disk_sectors(8'd9),
+        .disk_drive(disk_drive),
+        .disk_offset(disk_offset),
+        .disk_rd(disk_rd),
+        .disk_rdata(8'hFF),
+        .disk_wr(disk_wr),
+        .disk_wdata(disk_wdata),
+        .cpu_bus(cpu_bus),
+        .io_trace(io_trace)
+    );
+
+`ifdef PCXT_MEM_DDR3
+    logic calib_done;
+
+    pcxt_mem_ddr3 u_mem (
+        .clk(clk_pc),
+        .ce(ce),
+        .rst(pc_rst),
+        .por(pc_por),
+        .mem_addr(mem_addr),
+        .mem_wdata(mem_wdata),
+        .ram_wr(ram_wr),
+        .ram_req(ram_req),
+        .ram_rdata(ram_rdata),
+        .ram_ready(ram_ready),
+        .clk_ref_200(clk_ref_200),
+        .mig_rst(!sys_locked || BTN[3]),
+        .calib_done(calib_done),
+        .sys_clk_p(sys_clk_p),
+        .sys_clk_n(sys_clk_n),
+        .ddr3_dq(ddr3_dq),
+        .ddr3_dqs_n(ddr3_dqs_n),
+        .ddr3_dqs_p(ddr3_dqs_p),
+        .ddr3_addr(ddr3_addr),
+        .ddr3_ba(ddr3_ba),
+        .ddr3_ras_n(ddr3_ras_n),
+        .ddr3_cas_n(ddr3_cas_n),
+        .ddr3_we_n(ddr3_we_n),
+        .ddr3_reset_n(ddr3_reset_n),
+        .ddr3_ck_p(ddr3_ck_p),
+        .ddr3_ck_n(ddr3_ck_n),
+        .ddr3_cke(ddr3_cke),
+        .ddr3_dm(ddr3_dm),
+        .ddr3_odt(ddr3_odt)
+    );
+
+    // Pure wiring: the PC waits for DDR3 calibration (synchronized in pcxt_clkrst)
+    assign mem_ready = calib_done;
+`else
+    pcxt_mem_bram u_mem (
+        .clk(clk_pc),
+        .ce(ce),
+        .mem_addr(mem_addr),
+        .mem_wdata(mem_wdata),
+        .ram_wr(ram_wr),
+        .ram_rdata(ram_rdata),
+        .ram_ready(ram_ready)
+    );
+
+    // Pure wiring: block RAM needs no initialization
+    assign mem_ready = 1'b1;
+`endif
+
+    // BIOS ROM at FE000h: block memory IP, address read at the end of each CPU cycle
+    bios_rom u_bios (
+        .clka(clk_pc),
+        .ena(ce),
+        .addra(mem_addr[12:0]),
+        .douta(rom_rdata)
+    );
+
+    cga u_cga (
+        .clk(clk_pc),
+        .ce(ce),
+        .rst(pc_rst),
+        .vram_addr(mem_addr[13:0]),
+        .vram_wr(vram_wr),
+        .vram_wdata(mem_wdata),
+        .vram_rdata(vram_rdata),
+        .io(cga_io),
+        .io_rdata(cga_rdata),
+        .dot_phase(cga_phase),
+        .pix_valid(pix_valid),
+        .pix_col(pix_col),
+        .pix_line(pix_line),
+        .pix_wide(pix_wide),
+        .pix(pix)
+    );
+
+    cga_scan u_scan (
+        .clk(clk_pc),
+        .ce(ce),
+        .pix_valid(pix_valid),
+        .pix_col(pix_col),
+        .pix_line(pix_line),
+        .pix_wide(pix_wide),
+        .pix(pix),
+        .win_col(7'd14),
+        .win_line(10'd2),
+        .vclk(clk_hdmi),
+        .vrst(!hdmi_locked),
+        .rgb(pix_rgb),
         .hsync_n(hsync_n),
-        .vsync_n(vsync_n)
+        .vsync_n(vsync_n),
+        .de(vde)
     );
 
     hdmi_tx_v1_0 #(
@@ -206,57 +388,50 @@ module pcxt_top import video_pkg::*; (
         .TMDS_DATA_N(hdmi_tmds_data_n)
     );
 
+    speaker_pwm u_spk (
+        .clk(clk_pc),
+        .rst(pc_rst),
+        .speaker(speaker),
+        .volume(SW[15:12]),
+        .out(SPKL)
+    );
+
+    // Displays of the PC clock domain: the CPU address at each T1, and the late RAM reads
+    always_ff @(posedge clk_pc) begin
+        if (ce && cpu_bus.tstate == T1) begin
+            addr_shown <= cpu_bus.addr[19:4];
+        end
+        if (pc_por) begin
+            late_count <= '0;
+        end
+        else if (ce && ram_late && late_count != 16'hFFFF) begin
+            late_count <= late_count + 16'd1;
+        end
+    end
+
     hex_driver u_hex0 (
-        .clk(clk_sys),
-        .rst(!sys_locked),
-        .value(hex_value[15:0]),
+        .clk(clk_pc),
+        .rst(pc_por),
+        .value(late_count),
         .dp(4'b0000),
         .seg_n(D0_SEG),
         .an_n(D0_AN)
     );
 
     hex_driver u_hex1 (
-        .clk(clk_sys),
-        .rst(!sys_locked),
-        .value(hex_value[31:16]),
+        .clk(clk_pc),
+        .rst(pc_por),
+        .value(addr_shown),
         .dp(4'b0000),
         .seg_n(D1_SEG),
         .an_n(D1_AN)
     );
 
-    // Test tone: about 437 Hz from the PC clock while BTN1 is pressed, volume SW15 to SW12
-    speaker_pwm u_spk (
-        .clk(clk_pc),
-        .rst(!pc_locked),
-        .speaker(tone && BTN[1]),
-        .volume(SW[15:12]),
-        .out(SPKL)
-    );
-
-    always_ff @(posedge clk_pc) begin
-        tone_cnt <= tone_cnt + 16'd1;
-        if (tone_cnt == 16'd32767) begin
-            tone <= !tone;
-            tone_cnt <= '0;
-        end
-    end
-
-    // Test pattern: a one-pixel white frame, the 16 CGA colors as bars in the upper half,
-    // and a one-pixel checkerboard in the lower half. LEDs: 0 = system clocks locked,
-    // 1 = PC clock locked, 2 = HDMI clocks locked, 15 to 3 = the MicroBlaze LED register.
+    // Pure wiring of board outputs
     always_comb begin
-        if (vx == 10'd0 || vx == 10'd639 || vy == 10'd0 || vy == 10'd479) begin
-            pix_rgb = 24'hFFFFFF;
-        end
-        else if (vy < 10'd240) begin
-            pix_rgb = rgbi_to_rgb(4'((20'(vx) * 20'd1639) >> 16)); // vx / 40
-        end
-        else begin
-            pix_rgb = (vx[0] ^ vy[0]) ? 24'hFFFFFF : 24'h000000;
-        end
         SPKR = SPKL;
         USB_RESET_B = usb_rst;
-        LED = {mmio_led[15:3], hdmi_locked, pc_locked, sys_locked};
+        LED = {mmio_led[15:6], speaker, pc_rst, mem_ready, hdmi_locked, pc_locked, sys_locked};
     end
 
 endmodule

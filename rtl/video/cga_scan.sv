@@ -28,11 +28,8 @@ module cga_scan import video_pkg::*; (
     output logic             vsync_n,
     output logic             de
 );
-    localparam int WORDS = 9600; // 240 lines of 40 words per bank
-
-    // Frame buffer banks: bank b holds the 8-dot words of columns 2k + b
-    logic [31:0] fb0 [WORDS];
-    logic [31:0] fb1 [WORDS];
+    // Frame buffer banks (cga_fb IP, 9600 words each: 240 lines of 40): bank b holds the
+    // 8-dot words of columns 2k + b
 
     // Capture writes
     logic        we0, we1;
@@ -183,22 +180,27 @@ module cga_scan import video_pkg::*; (
 
     // Frame buffer: written on the CGA clock, read on the video clock
 
-    always_ff @(posedge clk) begin
-        if (ce && we0) begin
-            fb0[waddr0] <= wdata0;
-        end
-    end
+    cga_fb u_fb0 (
+        .clka(clk),
+        .ena(ce),
+        .wea(we0),
+        .addra(waddr0),
+        .dina(wdata0),
+        .clkb(vclk),
+        .addrb(raddr),
+        .doutb(q0)
+    );
 
-    always_ff @(posedge clk) begin
-        if (ce && we1) begin
-            fb1[waddr1] <= wdata1;
-        end
-    end
-
-    always_ff @(posedge vclk) begin
-        q0 <= fb0[raddr];
-        q1 <= fb1[raddr];
-    end
+    cga_fb u_fb1 (
+        .clka(clk),
+        .ena(ce),
+        .wea(we1),
+        .addra(waddr1),
+        .dina(wdata1),
+        .clkb(vclk),
+        .addrb(raddr),
+        .doutb(q1)
+    );
 
     always_ff @(posedge vclk) begin
         if (vrst) begin

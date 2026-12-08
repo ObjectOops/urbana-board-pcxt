@@ -1,8 +1,13 @@
 // PC/XT system bus: memory map, I/O decode, READY, DMA bus hand-over, and the small
 // motherboard registers (DMA page registers, NMI mask, refresh request, IRQ0 line).
-// Reads take place in the CPU's transfer cycle (T3 or Tw with READY high), with the
-// data combinational in that cycle. Writes reach memory and devices in the next cycle
-// (T4), as the write strobe ends at the start of T4.
+// Reads take place in the CPU's transfer cycle (T3 or Tw with READY high). Writes reach
+// memory and devices in the next cycle (T4), as the write strobe ends at the start of T4.
+//
+// Memories read the address of mem_addr at the end of each cycle and deliver the data in
+// the next one. The CPU's address is stable from T1, and a floppy DMA transfer puts its
+// address out in S1 and S2. ram_req tells RAM that cannot answer within a cycle (DDR3)
+// that mem_addr is a read it should fetch, from T1 or S1 on; it holds READY low (or the
+// DMA in S2) with ram_ready until it has the data, and ram_late marks a cycle lost that way.
 //
 // Each cycle has two phases, in this order: the CPU's accesses, then the clocked
 // motherboard logic (the PIT clock, the DMA states, the slow tick). Values passed between
@@ -36,6 +41,9 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
     output logic [7:0]  mem_wdata,
     output logic        ram_rd, ram_wr,
     input  logic [7:0]  ram_rdata,
+    output logic        ram_req,   // mem_addr is a RAM read in progress
+    input  logic        ram_ready, // ram_rdata holds the data of mem_addr
+    output logic        ram_late,  // A RAM read waits for ram_ready in this cycle
     output logic        vram_rd, vram_wr,
     input  logic [7:0]  vram_rdata,
     input  logic [7:0]  rom_rdata, // ROM byte at mem_addr[12:0]
@@ -125,12 +133,17 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
 
     regs_t regs, regs_n;
 
-    // Decodes of the current bus cycle
+    // Decodes of the current bus cycle, and the floppy DMA address
     logic        is_io, xfer, dma_xfer;
-    mem_region_t region;
+    mem_region_t region, dma_region;
+    logic [19:0] dma_mem_addr;
+
+    // Pure wiring and a decode of it, read by the main block
+    assign dma_mem_addr = {regs.page[2][3:0], dma_addr};
+    assign dma_region = mem_decode(dma_mem_addr, ram_size);
 
     always_comb begin
-        logic dma_ready, cur_io, cur_dmac_wr, ready_now, ready_fsm, lock, dack0, rise1;
+        logic dma_ready, cur_io, cur_dmac_wr, ready_now, ready_fsm, lock, dack0, rise1, ram_wait;
         logic [1:0] cur_cyc;
         regs_n = regs;
 
@@ -148,7 +161,10 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
         // holds READY low from S1 to DT2. A CGA memory access is held for the wait
         // states set at T2, counted from T3.
         dma_ready = !(regs.dma_state inside {D_S1, D_S2, D_S3, D_S4, D_DT1, D_DT2});
-        bus_ready = dma_ready && (!is_io || regs.bus_cyc == 2'd3) && regs.vram_wait == 4'd0;
+        ram_wait = bus.ctype inside {CODE, MEMR} && region == MEM_RAM && !ram_ready;
+        bus_ready = dma_ready && (!is_io || regs.bus_cyc == 2'd3) && regs.vram_wait == 4'd0 && !ram_wait;
+        ram_req = bus.tstate inside {T1, T2, T3, TW} && bus.ctype inside {CODE, MEMR} && region == MEM_RAM;
+        ram_late = bus.tstate inside {T3, TW} && dma_ready && ram_wait;
         if (cga_wait_en && bus.tstate == T2 && bus.ctype inside {CODE, MEMR, MEMW} && region == MEM_VRAM) begin
             regs_n.vram_wait = cga_waits(cga_phase + 4'd1);
         end
@@ -287,9 +303,15 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
                 regs_n.dma_state = D_S2;
             end
             D_S2: begin
-                dma_xfer = dma_channel == 2'd2;
-                dma_service = 1'b1;
-                regs_n.dma_state = D_S3;
+                // A floppy read transfer from RAM that is not ready yet stays in S2
+                if (dma_channel == 2'd2 && dma_mem_read && dma_region == MEM_RAM && !ram_ready) begin
+                    ram_late = 1'b1;
+                end
+                else begin
+                    dma_xfer = dma_channel == 2'd2;
+                    dma_service = 1'b1;
+                    regs_n.dma_state = D_S3;
+                end
             end
             D_S3: begin
                 regs_n.dma_state = D_S4;
@@ -318,15 +340,20 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
             regs_n.bus_cyc = regs.bus_cyc + 2'd1;
         end
 
-        // Floppy DMA transfer in S2: the DMA owns the memory bus, the CPU waits in T3 or Tw
+        // Floppy DMA: the address goes out in S1 for the memory's read, the transfer is in
+        // S2. The DMA owns the memory bus, the CPU waits in T3 or Tw.
+        if (regs.dma_state inside {D_S1, D_S2} && dma_channel == 2'd2) begin
+            mem_addr = dma_mem_addr;
+            ram_req = dma_mem_read && dma_region == MEM_RAM;
+        end
         fdc_dma_wr = dma_xfer && dma_mem_read;
         fdc_dma_rd = dma_xfer && dma_mem_write;
         fdc_dma_wdata = 8'hFF;
         fdc_eop = dma_xfer && dma_tc;
         if (dma_xfer) begin
-            mem_addr = {regs.page[2][3:0], dma_addr};
+            mem_addr = dma_mem_addr;
             mem_wdata = fdc_dma_rdata;
-            region = mem_decode(mem_addr, ram_size);
+            region = dma_region;
             fdc_dma_wdata = mem_rdata_of(region);
             ram_rd = dma_mem_read && region == MEM_RAM;
             ram_wr = dma_mem_write && region == MEM_RAM;

@@ -46,9 +46,13 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
     localparam int LOG_DEPTH = 4096;
     localparam int KEY_DEPTH = 64;
 
-    // Memory
+    // Memory, and copies of the CGA's video RAM and frame buffer (block memory IPs, whose
+    // contents the driver cannot read), kept from their write ports
     logic [7:0]  ram [1 << 20];
     logic [7:0]  rom [8192];
+    logic [7:0]  vram_copy [16384];
+    logic [31:0] fb_copy0 [9600];
+    logic [31:0] fb_copy1 [9600];
 
     // Settings and Counters
     logic [6:0]  ram_size;
@@ -76,7 +80,7 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
     logic [6:0]  pix_col;
     logic [9:0]  pix_line;
     logic [15:0][3:0] pix;
-    logic        ram_rd, ram_wr, vram_rd, vram_wr;
+    logic        ram_rd, ram_wr, vram_rd, vram_wr, ram_req, ram_late;
     io_req_t     cga_io;
     cpu_bus_t    cpu_bus;
     io_trace_t   io_trace;
@@ -98,6 +102,9 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         .ram_rd(ram_rd),
         .ram_wr(ram_wr),
         .ram_rdata(ram_rdata),
+        .ram_req(ram_req),
+        .ram_ready(1'b1),
+        .ram_late(ram_late),
         .vram_rd(vram_rd),
         .vram_wr(vram_wr),
         .vram_rdata(vram_rdata),
@@ -162,21 +169,28 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         .de()
     );
 
-    // Video RAM write count, tells the driver to redraw
+    // Video RAM write count, tells the driver to redraw; the copies follow every write
     always @(posedge clk) begin
         if (!rst && vram_wr) begin
             vram_writes++;
         end
+        if (vram_wr) begin
+            vram_copy[mem_addr[13:0]] <= mem_wdata;
+        end
+        if (u_scan.we0) begin
+            fb_copy0[u_scan.waddr0] <= u_scan.wdata0;
+        end
+        if (u_scan.we1) begin
+            fb_copy1[u_scan.waddr1] <= u_scan.wdata1;
+        end
     end
 
-    // RAM and ROM: combinational read, write at the end of the transfer cycle. Plain
-    // always blocks, because the commands also write these variables.
-    always_comb begin
-        ram_rdata = ram[mem_addr];
-        rom_rdata = rom[mem_addr[12:0]];
-    end
-
+    // RAM and ROM as block RAM on the board: the address is read at the end of each cycle,
+    // the data follows in the next; writes at the end of the cycle. Plain always blocks,
+    // because the commands also write these variables.
     always @(posedge clk) begin
+        ram_rdata <= ram[mem_addr];
+        rom_rdata <= rom[mem_addr[12:0]];
         if (ram_wr) begin
             ram[mem_addr] <= mem_wdata;
         end
@@ -230,15 +244,14 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
             rom[i] = 8'hFF;
         end
         clear_ram();
-        // Video RAM and frame buffer: cleared at time 0 so that the driver never reads X.
-        // The card keeps them through reset.
-        for (int i = 0; i < 8192; i++) begin
-            u_cga.vram_even[i] = '0;
-            u_cga.vram_odd[i] = '0;
+        // The block memory IPs start cleared, and so do their copies. The card keeps them
+        // through reset.
+        for (int i = 0; i < 16384; i++) begin
+            vram_copy[i] = '0;
         end
         for (int i = 0; i < 9600; i++) begin
-            u_scan.fb0[i] = '0;
-            u_scan.fb1[i] = '0;
+            fb_copy0[i] = '0;
+            fb_copy1[i] = '0;
         end
     end
 
@@ -322,13 +335,12 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         logic [63:0] v;
         v = '0;
         if (item < 32'h0800) begin
-            for (int i = 0; i < 8; i += 2) begin
-                v[8 * i +: 8] = u_cga.vram_even[{item[10:0], 2'(i / 2)}];
-                v[8 * i + 8 +: 8] = u_cga.vram_odd[{item[10:0], 2'(i / 2)}];
+            for (int i = 0; i < 8; i++) begin
+                v[8 * i +: 8] = vram_copy[{item[10:0], 3'(i)}];
             end
         end
         else if (item >= RD_FB && item < RD_FB + 32'd9600) begin
-            v = {u_scan.fb1[item - RD_FB], u_scan.fb0[item - RD_FB]};
+            v = {fb_copy1[item - RD_FB], fb_copy0[item - RD_FB]};
         end
         else begin
             unique case (item)

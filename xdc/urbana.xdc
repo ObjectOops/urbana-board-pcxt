@@ -188,3 +188,17 @@ set_property -dict {PACKAGE_PIN M13 IOSTANDARD LVCMOS33} [get_ports QSPI_CS_B]
 
 # Asynchronous inputs: switches and buttons are synchronized in the fabric
 set_false_path -from [get_ports {SW[*] BTN[*]}]
+
+# Clock domains: system (MicroBlaze, 100 MHz), PC (28.636 MHz), HDMI (pixel and 5x). All
+# crossings between them go through synchronizers or dual-clock memories.
+set_clock_groups -asynchronous \
+    -group [get_clocks -of_objects [get_pins -hier -filter {NAME =~ u_mb/clk_wiz_1/inst/mmcm_adv_inst/CLKOUT*}]] \
+    -group [get_clocks -of_objects [get_pins u_clk_pc/inst/mmcm_adv_inst/CLKOUT0]] \
+    -group [get_clocks -of_objects [get_pins {u_clk_hdmi/inst/mmcm_adv_inst/CLKOUT0 u_clk_hdmi/inst/mmcm_adv_inst/CLKOUT1}]]
+
+# The PC system (CPU, motherboard, CGA) and its memories change state only on the clock
+# enable, one PC clock in six (pcxt_clkrst; the reset also ends on a clock enable). Paths
+# between these registers and memories have six clocks.
+set pc_ce_cells [get_cells -quiet -hier -filter {IS_SEQUENTIAL && (NAME =~ u_sys/* || NAME =~ u_cga/* || NAME =~ u_bios/* || NAME =~ u_mem/u_ram/* || NAME =~ u_scan/u_fb* || NAME =~ addr_shown_reg* || NAME =~ late_count_reg*)}]
+set_multicycle_path -setup 6 -from $pc_ce_cells -to $pc_ce_cells
+set_multicycle_path -hold 5 -from $pc_ce_cells -to $pc_ce_cells

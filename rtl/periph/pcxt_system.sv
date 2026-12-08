@@ -1,6 +1,7 @@
 // PC/XT 5160 system: the 8088 core, the system bus, and the motherboard peripherals.
 // Memory and the CGA card are outside: RAM, video RAM, and ROM through the memory
 // ports, CGA registers through the CGA I/O port. The keyboard is a scancode stream.
+// Memories read mem_addr at the end of each cycle and answer in the next, see pcxt_bus.
 module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
     input  logic        clk,
     input  logic        ce,       // One CPU cycle per pulse
@@ -13,6 +14,9 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
     output logic [7:0]  mem_wdata,
     output logic        ram_rd, ram_wr,
     input  logic [7:0]  ram_rdata,
+    output logic        ram_req,
+    input  logic        ram_ready,
+    output logic        ram_late,
     output logic        vram_rd, vram_wr,
     input  logic [7:0]  vram_rdata,
     input  logic [7:0]  rom_rdata,
@@ -104,6 +108,9 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
         .ram_rd(ram_rd),
         .ram_wr(ram_wr),
         .ram_rdata(ram_rdata),
+        .ram_req(ram_req),
+        .ram_ready(ram_ready),
+        .ram_late(ram_late),
         .vram_rd(vram_rd),
         .vram_wr(vram_wr),
         .vram_rdata(vram_rdata),

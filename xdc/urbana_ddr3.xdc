@@ -103,15 +103,16 @@ set_property IN_TERM UNTUNED_SPLIT_50 [get_ports {ddr3_dq[15]}]
 set_property IOSTANDARD SSTL135 [get_ports {ddr3_dq[15]}]
 set_property PACKAGE_PIN M2 [get_ports {ddr3_dq[15]}]
 
+# A14 and A13 are not used: the 64M x 16 part has 13 row address bits (ddr3_addr[12:0])
 # PadFunction: IO_L13P_T2_MRCC_34 (SCHEMATIC DDR_A14)
-set_property SLEW FAST [get_ports {ddr3_addr[14]}]
-set_property IOSTANDARD SSTL135 [get_ports {ddr3_addr[14]}]
-set_property PACKAGE_PIN R6 [get_ports {ddr3_addr[14]}]
+# set_property SLEW FAST [get_ports {ddr3_addr[14]}]
+# set_property IOSTANDARD SSTL135 [get_ports {ddr3_addr[14]}]
+# set_property PACKAGE_PIN R6 [get_ports {ddr3_addr[14]}]
 
 # PadFunction: IO_L13N_T2_MRCC_34 (SCHEMATIC DDR_A13)
-set_property SLEW FAST [get_ports {ddr3_addr[13]}]
-set_property IOSTANDARD SSTL135 [get_ports {ddr3_addr[13]}]
-set_property PACKAGE_PIN V7 [get_ports {ddr3_addr[13]}]
+# set_property SLEW FAST [get_ports {ddr3_addr[13]}]
+# set_property IOSTANDARD SSTL135 [get_ports {ddr3_addr[13]}]
+# set_property PACKAGE_PIN V7 [get_ports {ddr3_addr[13]}]
 
 # PadFunction: IO_L14P_T2_SRCC_34 (SCHEMATIC DDR_A12)
 set_property SLEW FAST [get_ports {ddr3_addr[12]}]
@@ -282,3 +283,9 @@ set_property PACKAGE_PIN R5 [get_ports {ddr3_ck_p[0]}]
 set_property PACKAGE_PIN T4 [get_ports {ddr3_ck_n[0]}]
 
 set_property INTERNAL_VREF 0.675 [get_iobanks 34]
+
+# The DDR3 controller's clock is asynchronous to the PC clock; the adapter crosses through
+# an asynchronous FIFO and a synchronized toggle
+set_clock_groups -asynchronous \
+    -group [get_clocks -of_objects [get_pins u_mem/u_mig/ui_clk]] \
+    -group [get_clocks -of_objects [get_pins u_clk_pc/inst/mmcm_adv_inst/CLKOUT0]]

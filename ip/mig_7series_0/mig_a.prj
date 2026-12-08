@@ -64,7 +64,6 @@
     <MemoryVoltage>1.35V</MemoryVoltage>
     <UserMemoryAddressMap>BANK_ROW_COLUMN</UserMemoryAddressMap>
     <PinSelection>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS33" PADName="N15" SLEW="" VCCAUX_IO="" name="clk_ref_i"/>
       <Pin IN_TERM="" IOSTANDARD="SSTL135" PADName="V3" SLEW="FAST" VCCAUX_IO="" name="ddr3_addr[0]"/>
       <Pin IN_TERM="" IOSTANDARD="SSTL135" PADName="U3" SLEW="FAST" VCCAUX_IO="" name="ddr3_addr[10]"/>
       <Pin IN_TERM="" IOSTANDARD="SSTL135" PADName="P5" SLEW="FAST" VCCAUX_IO="" name="ddr3_addr[11]"/>
@@ -111,32 +110,6 @@
       <Pin IN_TERM="" IOSTANDARD="SSTL135" PADName="U2" SLEW="FAST" VCCAUX_IO="" name="ddr3_ras_n"/>
       <Pin IN_TERM="" IOSTANDARD="SSTL135" PADName="M5" SLEW="FAST" VCCAUX_IO="" name="ddr3_reset_n"/>
       <Pin IN_TERM="" IOSTANDARD="SSTL135" PADName="T2" SLEW="FAST" VCCAUX_IO="" name="ddr3_we_n"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="G6" SLEW="" VCCAUX_IO="" name="hex_gridA[0]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="H6" SLEW="" VCCAUX_IO="" name="hex_gridA[1]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="C3" SLEW="" VCCAUX_IO="" name="hex_gridA[2]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="B3" SLEW="" VCCAUX_IO="" name="hex_gridA[3]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="E4" SLEW="" VCCAUX_IO="" name="hex_gridB[0]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="E3" SLEW="" VCCAUX_IO="" name="hex_gridB[1]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="F5" SLEW="" VCCAUX_IO="" name="hex_gridB[2]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="H5" SLEW="" VCCAUX_IO="" name="hex_gridB[3]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="E6" SLEW="" VCCAUX_IO="" name="hex_segA[0]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="B4" SLEW="" VCCAUX_IO="" name="hex_segA[1]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="D5" SLEW="" VCCAUX_IO="" name="hex_segA[2]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="C5" SLEW="" VCCAUX_IO="" name="hex_segA[3]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="D7" SLEW="" VCCAUX_IO="" name="hex_segA[4]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="D6" SLEW="" VCCAUX_IO="" name="hex_segA[5]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="C4" SLEW="" VCCAUX_IO="" name="hex_segA[6]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="B5" SLEW="" VCCAUX_IO="" name="hex_segA[7]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="F3" SLEW="" VCCAUX_IO="" name="hex_segB[0]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="G5" SLEW="" VCCAUX_IO="" name="hex_segB[1]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="J3" SLEW="" VCCAUX_IO="" name="hex_segB[2]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="H4" SLEW="" VCCAUX_IO="" name="hex_segB[3]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="F4" SLEW="" VCCAUX_IO="" name="hex_segB[4]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="H3" SLEW="" VCCAUX_IO="" name="hex_segB[5]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="E5" SLEW="" VCCAUX_IO="" name="hex_segB[6]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS25" PADName="J4" SLEW="" VCCAUX_IO="" name="hex_segB[7]"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS33" PADName="A9" SLEW="" VCCAUX_IO="" name="ram_init_done"/>
-      <Pin IN_TERM="" IOSTANDARD="LVCMOS33" PADName="A11" SLEW="" VCCAUX_IO="" name="ram_init_error"/>
     </PinSelection>
     <System_Clock>
       <Pin Bank="35" PADName="C1/B1(CC_P/N)" name="sys_clk_p/n"/>

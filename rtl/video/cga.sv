@@ -137,10 +137,9 @@ module cga import periph_pkg::*; (
 
     regs_t regs, regs_n;
 
-    // Video RAM in two banks of 8 KB, even and odd bytes; the CRTC's character fetch reads
-    // a word (character and attribute, or two graphics bytes) from both banks at once
-    logic [7:0]  vram_even [8192];
-    logic [7:0]  vram_odd [8192];
+    // Video RAM in two banks of 8 KB (cga_vram IP), even and odd bytes; the CRTC's character
+    // fetch reads a word (character and attribute, or two graphics bytes) from both banks
+    // at once. Port A is the CPU's, port B the fetch.
     logic [7:0]  cpu_even_q, cpu_odd_q, fetch_even_q, fetch_odd_q;
     logic [12:0] fetch_index;
 
@@ -595,37 +594,35 @@ module cga import periph_pkg::*; (
         $readmemh("cga_font.mem", font);
     end
 
-    // Even bank: CPU port and fetch port
-    always_ff @(posedge clk) begin
-        if (ce) begin
-            if (vram_wr && !vram_addr[0]) begin
-                vram_even[vram_addr[13:1]] <= vram_wdata;
-            end
-            cpu_even_q <= vram_even[vram_addr[13:1]];
-        end
-    end
+    cga_vram u_vram_even (
+        .clka(clk),
+        .ena(ce),
+        .wea(vram_wr && !vram_addr[0]),
+        .addra(vram_addr[13:1]),
+        .dina(vram_wdata),
+        .douta(cpu_even_q),
+        .clkb(clk),
+        .enb(ce),
+        .web(1'b0),
+        .addrb(fetch_index),
+        .dinb(8'h00),
+        .doutb(fetch_even_q)
+    );
 
-    always_ff @(posedge clk) begin
-        if (ce) begin
-            fetch_even_q <= vram_even[fetch_index];
-        end
-    end
-
-    // Odd bank
-    always_ff @(posedge clk) begin
-        if (ce) begin
-            if (vram_wr && vram_addr[0]) begin
-                vram_odd[vram_addr[13:1]] <= vram_wdata;
-            end
-            cpu_odd_q <= vram_odd[vram_addr[13:1]];
-        end
-    end
-
-    always_ff @(posedge clk) begin
-        if (ce) begin
-            fetch_odd_q <= vram_odd[fetch_index];
-        end
-    end
+    cga_vram u_vram_odd (
+        .clka(clk),
+        .ena(ce),
+        .wea(vram_wr && vram_addr[0]),
+        .addra(vram_addr[13:1]),
+        .dina(vram_wdata),
+        .douta(cpu_odd_q),
+        .clkb(clk),
+        .enb(ce),
+        .web(1'b0),
+        .addrb(fetch_index),
+        .dinb(8'h00),
+        .doutb(fetch_odd_q)
+    );
 
     always_ff @(posedge clk) begin
         if (rst) begin

@@ -27,7 +27,7 @@ module cpu8088_eu import cpu8088_pkg::*; (
         mp_t        sr;          // Subroutine return address
         mp_t        next_mp;     // Entry of the instruction whose opcode was read
         logic [8:0] row;         // ROM row of mp, the microcode ROM address
-        grp_t       grp, next_grp;
+        grp_t       grp;
         logic [7:0] ir, modrm;
         logic       word;        // 16-bit operation
         logic       use_mem;     // ModR/M names memory, the operand is in OPR
@@ -108,6 +108,7 @@ module cpu8088_eu import cpu8088_pkg::*; (
     logic [6:0]  pla_rom [2048];
     logic [13:0] xlat_rom [256];
     logic [20:0] group_rom [512];
+    grp_t        next_grp;  // GROUP word of next_mp, the instruction whose opcode was read
 
     // ALU
     logic [15:0] alu_a, alu_b, alu_r;
@@ -127,6 +128,10 @@ module cpu8088_eu import cpu8088_pkg::*; (
 
     // CS after this cycle's moves, read only by the BIU late phases
     assign cs = regs_n.sreg[CS];
+
+    // GROUP decode of the stored next_mp, a ROM read before the main block. set_next stores
+    // next_mp in the opcode cycle; its users run in later cycles only, so they see this value.
+    assign next_grp = grp_t'(group_rom[regs.next_mp.ar]);
 
     // Microinstruction Fields, pure wiring of the ROM word
     assign uop_dst = dst_t'({uc[16], uc[17], uc[18], uc[19], uc[20]});
@@ -313,7 +318,6 @@ module cpu8088_eu import cpu8088_pkg::*; (
 
     function automatic void set_next(ld_state_t ns, mp_t a);
         regs_n.next_mp = a;
-        regs_n.next_grp = grp_t'(group_rom[a.ar]);
         regs_n.ld_state = (ns == LD_RUN) ? LD_RUN_NEXT : LD_FIRST;
         regs_n.inhibit = 1'b0;
         regs_n.trap_en_dly = 1'b0;
@@ -328,10 +332,10 @@ module cpu8088_eu import cpu8088_pkg::*; (
             regs_n.repne = 1'b0;
             regs_n.lock = 1'b0;
         end
-        if (regs_n.next_grp.g_1bl) begin
+        if (next_grp.g_1bl) begin
             start_1bl();
         end
-        else if (!regs_n.next_grp.g_modrm) begin
+        else if (!next_grp.g_modrm) begin
             start_micro(8'h00);
         end
         else begin
@@ -348,7 +352,7 @@ module cpu8088_eu import cpu8088_pkg::*; (
         regs_n.ld_state = LD_RUN;
         regs_n.read_prefix = 1'b0;
         regs_n.ir = regs_n.next_mp.ar[7:0];
-        regs_n.grp = regs_n.next_grp;
+        regs_n.grp = next_grp;
         regs_n.mp = regs_n.next_mp;
         regs_n.word = ~(regs_n.grp.g_w_bit0 & ~regs_n.ir[0]) & ~regs_n.grp.g_byte;
         store_flags();
@@ -387,7 +391,7 @@ module cpu8088_eu import cpu8088_pkg::*; (
     function automatic void start_1bl();
         regs_n.ld_state = LD_IDLE;
         regs_n.ir = regs_n.next_mp.ar[7:0];
-        regs_n.grp = regs_n.next_grp;
+        regs_n.grp = next_grp;
         regs_n.read_prefix = 1'b0;
         if (regs_n.grp.g_lock) begin
             regs_n.lock = 1'b1;

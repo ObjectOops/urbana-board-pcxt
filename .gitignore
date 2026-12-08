@@ -20,6 +20,8 @@ temp/
 # Test build output
 test/cpu/build/
 test/bios/build/
+test/ddr3/build/
+test/ddr3/build_mig*/
 
 # Claude Code was only going to be used for design assistance and debugging.
 # But, we are running out of time. My configuration contains personal preferences.
