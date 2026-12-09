@@ -37,6 +37,9 @@ Ctrl+] quits. The console must support ANSI escape codes (Windows Terminal or Wi
 | `--vcd FROM N` | Dumps `pcxt.vcd` for the batches that overlap cycles FROM to FROM+N (debug snapshot) |
 | `--no-cga-waits` | No CGA video RAM wait states (for comparisons with emulators that have none) |
 | `--fda FILE`, `--fdb FILE` | Raw floppy image in drive A or B (160K to 1.44M, geometry from the size); the testbench serves its sectors as the MicroBlaze does on the board. Writes change only the loaded copy. |
+| `--xub FILE` | Option ROM image at C8000h (at most 12 KB), e.g. `roms/XTIDE_UNIVERSAL_BIOS_R631_XTL.BIN` |
+| `--hd FILE` | Raw hard disk image (up to 16 MB) on the XT-IDE controller; the testbench answers as the MicroBlaze firmware does (ATA). Writes change only the loaded copy. |
+| `--hd-geometry C,H,S` | Its geometry (default 16 heads, 63 sectors per track, cylinders from the size) |
 | `--frame FILE` | At exit, writes the captured CGA picture as a 640x480 PPM, as the board's HDMI output shows it |
 | `--wdb FILE` | Writes a Vivado waveform database of every signal for the whole run (debug snapshot); keep the run short with `--cycles` |
 
@@ -44,5 +47,10 @@ Ctrl+] quits. The console must support ANSI escape codes (Windows Terminal or Wi
 
 `mkfloppy.py` writes a 360K image whose boot sector checks the floppy path through the BIOS
 (INT 13h): it reads 8 sectors in one call and checks their contents, then writes a sector
-and reads it back. The screen shows `BOOT OK`, `READ OK`, `WRITE OK` (or `READ ERROR` /
-`WRITE ERROR`).
+and reads it back, and reads the first sector of hard disk 80h (through an option ROM such as
+the XTIDE Universal BIOS). The screen shows `BOOT OK`, `READ OK`, `WRITE OK`, `HDD OK` (or
+`... ERROR`; `HDD ERROR` also without a hard disk).
+
+Hard disk test: `make[.bat] run ARGS="--skip-ram-test --ram 256 --fda floppy_test.img --xub
+../../../roms/XTIDE_UNIVERSAL_BIOS_R631_XTL.BIN --hd hdd.img"` with a hard disk image whose first
+sector ends in 55AAh (for example from `scripts/disk/fat.py mkhd`).

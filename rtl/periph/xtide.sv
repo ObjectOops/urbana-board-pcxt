@@ -8,6 +8,8 @@
 // or writes the 512 bytes of the buffer through the data register; after the last byte
 // the controller sets BSY again and asks the MicroBlaze (kind 1) to take or refill the
 // buffer. Reads of the ports return FFh while the controller is disabled (no hard disk).
+// There is one drive, the master: with the slave selected (drive and head bit 4) the status
+// reads 00h, as ATA requires of a master without a slave, and commands are ignored.
 //
 // Ports (base 300h; revision 2 swaps address bits 0 and 3 of the ATA register number):
 // 0, 1 data; 8 error / features; 2 sector count; Ah sector number; 4 cylinder low;
@@ -113,7 +115,7 @@ module xtide import periph_pkg::*; (
                     regs_n.drive_head = io.wdata;
                 end
                 P_STATUS: begin
-                    if (!regs.waiting) begin
+                    if (!regs.waiting && !regs.drive_head[4]) begin
                         regs_n.command = io.wdata;
                         regs_n.status = ST_BSY;
                         regs_n.req_kind = 1'b0;
@@ -180,7 +182,7 @@ module xtide import periph_pkg::*; (
                 return regs.drive_head;
             end
             P_STATUS: begin
-                return regs.status;
+                return regs.drive_head[4] ? 8'h00 : regs.status;
             end
             default: begin
                 return 8'hFF;

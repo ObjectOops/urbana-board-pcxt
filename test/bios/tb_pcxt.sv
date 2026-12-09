@@ -27,7 +27,10 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         OP_KEY,    // Queue scancode data for the keyboard
         OP_FLOPPY, // Floppy drive addr[0]: data[0] = disk present, data[1] = write protected,
                    // data[15:8] = cylinders, data[17:16] = heads, data[31:24] = sectors
-        OP_DISK    // Floppy image bytes: drive addr[24], offset addr[20:0], 8 bytes of data
+        OP_DISK,   // Floppy image bytes: drive addr[24], offset addr[20:0], 8 bytes of data
+        OP_HDISK,  // Hard disk image bytes: offset addr[23:0], 8 bytes of data
+        OP_HDGEOM, // Hard disk present: data[15:0] = cylinders, [23:16] = heads, [31:24] = sectors
+        OP_OPTROM  // Option ROM byte at C8000h + addr[13:0] = data
     } op_t;
 
     // I/O log modes
@@ -90,9 +93,20 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
     logic        kbd_valid, kbd_pop, speaker;
     logic [7:0]  kbd_data;
 
-    // Floppy images (up to 1.44 MB each), served through the floppy mailbox in place of
-    // the MicroBlaze. The hard disk is absent.
+    // Floppy images (up to 1.44 MB each) and a hard disk image (up to 16 MB), served through
+    // the mailboxes in place of the MicroBlaze; option ROM (12 KB at C8000h)
     localparam int IMAGE_SIZE = 1474560;
+    localparam int HD_SIZE = 1 << 24;
+    logic [7:0]  hd_image [HD_SIZE];
+    logic [7:0]  optrom [12288];
+    logic [7:0]  optrom_rdata;
+    logic        hd_present;
+    int          hd_cyls, hd_heads, hd_spt;
+    logic        ide_busy, ide_resp_host_writes, ide_buf_en, ide_buf_we;
+    logic [7:0]  ide_resp_status, ide_resp_error;
+    logic [7:0]  ident [512];
+    int          ide_lba, ide_left, ide_op;
+    int          srv_kind;
     logic [7:0]  fd_image [2][IMAGE_SIZE];
     logic [1:0]  fd_present, fd_wp;
     logic [1:0][7:0] fd_cyls, fd_sectors;
@@ -126,7 +140,7 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         .vram_wr(vram_wr),
         .vram_rdata(vram_rdata),
         .rom_rdata(rom_rdata),
-        .optrom_rdata(8'hFF),
+        .optrom_rdata(optrom_rdata),
         .cga_io(cga_io),
         .cga_rdata(cga_rdata),
         .cga_phase(cga_phase),
@@ -145,19 +159,19 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         .fdc_req_write(fdc_req_write),
         .fdc_req_drive(fdc_req_drive),
         .fdc_req_sector(fdc_req_sector),
-        .ide_enable(1'b0),
+        .ide_enable(hd_present),
         .ide_req(ide_req),
-        .ide_busy(1'b0),
+        .ide_busy(ide_busy),
         .ide_req_kind(ide_req_kind),
         .ide_req_taskfile(ide_req_taskfile),
-        .ide_resp_status(8'h00),
-        .ide_resp_error(8'h00),
-        .ide_resp_host_writes(1'b0),
+        .ide_resp_status(ide_resp_status),
+        .ide_resp_error(ide_resp_error),
+        .ide_resp_host_writes(ide_resp_host_writes),
         .buf_clk(clk),
         .fdc_buf_en(fdc_buf_en),
         .fdc_buf_we(fdc_buf_we),
-        .ide_buf_en(1'b0),
-        .ide_buf_we(1'b0),
+        .ide_buf_en(ide_buf_en),
+        .ide_buf_we(ide_buf_we),
         .buf_addr(buf_addr),
         .buf_wdata(buf_wdata),
         .fdc_buf_rdata(fdc_buf_rdata),
@@ -230,41 +244,203 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         end
     end
 
-    // Floppy Server: answers a mailbox request as the MicroBlaze firmware does, one buffer
-    // byte per clock (the buffer's port A). A read fills the buffer from the image, a write
-    // copies the buffer into it; the buffer's read data follows its address by one clock,
-    // so a write lags two clocks. Requests take effect at a clock enable (ce = 1 here).
+    // Disk Server: answers the mailbox requests as the MicroBlaze firmware does
+    // (sw/src/pcxt/disk.c), one buffer byte per clock through the buffers' port A. A read
+    // fills a buffer, a write copies a buffer into an image; the buffer's read data follows
+    // its address by one clock, so a write lags two clocks. The hard disk is an ATA disk with
+    // IDENTIFY, READ/WRITE SECTORS (LBA or CHS), and the no-data commands; requests take
+    // effect at a clock enable (ce = 1 here).
+    localparam int K_NONE = 0, K_FD_READ = 1, K_FD_WRITE = 2, K_HD_READ = 3, K_HD_WRITE = 4, K_IDENT = 5;
+    localparam int IDE_NONE = 0, IDE_READ = 1, IDE_WRITE = 2;
+    localparam logic [7:0] ST_READY = 8'h50, ST_DRQ = 8'h08, ST_ERR = 8'h01;
+
     always @(posedge clk) begin
         fdc_buf_en <= 1'b0;
         fdc_buf_we <= 1'b0;
+        ide_buf_en <= 1'b0;
+        ide_buf_we <= 1'b0;
         if (!srv_on) begin
             if (fdc_req) begin
                 srv_on <= 1'b1;
                 fdc_busy <= 1'b1;
                 srv_n <= 0;
-                srv_write <= fdc_req_write;
+                srv_kind <= fdc_req_write ? K_FD_WRITE : K_FD_READ;
                 srv_drive <= fdc_req_drive[0];
                 srv_base <= int'(fdc_req_sector) * 512;
             end
-        end
-        else if (srv_n < 514) begin
-            if (srv_n < 512) begin
-                fdc_buf_en <= 1'b1;
-                buf_addr <= 9'(srv_n);
-                if (!srv_write) begin
-                    fdc_buf_we <= 1'b1;
-                    buf_wdata <= (srv_base + srv_n < IMAGE_SIZE) ? fd_image[srv_drive][srv_base + srv_n] : 8'hFF;
-                end
+            else if (ide_req) begin
+                srv_on <= 1'b1;
+                ide_busy <= 1'b1;
+                srv_n <= 0;
+                ide_command();
             end
-            if (srv_write && srv_n >= 2 && srv_base + srv_n - 2 < IMAGE_SIZE) begin
-                fd_image[srv_drive][srv_base + srv_n - 2] <= fdc_buf_rdata;
+        end
+        else if (srv_kind != K_NONE && srv_n < 514) begin
+            if (srv_n < 512) begin
+                buf_addr <= 9'(srv_n);
+                unique case (srv_kind)
+                    K_FD_READ: begin
+                        fdc_buf_en <= 1'b1;
+                        fdc_buf_we <= 1'b1;
+                        buf_wdata <= (srv_base + srv_n < IMAGE_SIZE) ? fd_image[srv_drive][srv_base + srv_n] : 8'hFF;
+                    end
+                    K_FD_WRITE: begin
+                        fdc_buf_en <= 1'b1;
+                    end
+                    K_HD_READ: begin
+                        ide_buf_en <= 1'b1;
+                        ide_buf_we <= 1'b1;
+                        buf_wdata <= hd_image[srv_base + srv_n];
+                    end
+                    K_IDENT: begin
+                        ide_buf_en <= 1'b1;
+                        ide_buf_we <= 1'b1;
+                        buf_wdata <= ident[srv_n];
+                    end
+                    default: begin // K_HD_WRITE
+                        ide_buf_en <= 1'b1;
+                    end
+                endcase
+            end
+            if (srv_n >= 2) begin
+                if (srv_kind == K_FD_WRITE && srv_base + srv_n - 2 < IMAGE_SIZE) begin
+                    fd_image[srv_drive][srv_base + srv_n - 2] <= fdc_buf_rdata;
+                end
+                if (srv_kind == K_HD_WRITE) begin
+                    hd_image[srv_base + srv_n - 2] <= ide_buf_rdata;
+                end
             end
             srv_n <= srv_n + 1;
         end
         else begin
             srv_on <= 1'b0;
             fdc_busy <= 1'b0;
+            ide_busy <= 1'b0;
         end
+    end
+
+    // Hard disk request: decide the answer and the buffer transfer
+    task automatic ide_command();
+        logic [7:0] cmd, dh;
+        int         count, lba, total;
+        cmd = ide_req_taskfile[55:48];
+        dh = ide_req_taskfile[47:40];
+        total = hd_cyls * hd_heads * hd_spt;
+        srv_kind <= K_NONE;
+        ide_resp_error <= 8'h00;
+        ide_resp_host_writes <= 1'b0;
+        if (ide_req_kind) begin
+            // A data buffer is done
+            if (ide_op == IDE_WRITE) begin
+                srv_kind <= K_HD_WRITE;
+                srv_base <= ide_lba * 512;
+                ide_lba = ide_lba + 1;
+            end
+            ide_left = ide_left - 1;
+            if (ide_op == IDE_READ && ide_left > 0) begin
+                ide_lba = ide_lba + 1;
+                srv_kind <= K_HD_READ;
+                srv_base <= ide_lba * 512;
+                ide_resp_status <= ST_READY | ST_DRQ;
+            end
+            else if (ide_op == IDE_WRITE && ide_left > 0) begin
+                ide_resp_status <= ST_READY | ST_DRQ;
+                ide_resp_host_writes <= 1'b1;
+            end
+            else begin
+                ide_op = IDE_NONE;
+                ide_resp_status <= ST_READY;
+            end
+            return;
+        end
+        ide_op = IDE_NONE;
+        if (dh[4]) begin
+            ide_resp_status <= ST_READY | ST_ERR;
+            ide_resp_error <= 8'h04;
+            return;
+        end
+        unique casez (cmd)
+            8'h20, 8'h21, 8'h30, 8'h31, 8'h40, 8'h41: begin
+                count = (ide_req_taskfile[15:8] == 8'd0) ? 256 : int'(ide_req_taskfile[15:8]);
+                if (dh[6]) begin
+                    lba = (int'(dh[3:0]) << 24) | (int'(ide_req_taskfile[39:32]) << 16)
+                        | (int'(ide_req_taskfile[31:24]) << 8) | int'(ide_req_taskfile[23:16]);
+                end
+                else begin
+                    lba = ((int'(ide_req_taskfile[39:24]) * hd_heads + int'(dh[3:0])) * hd_spt)
+                        + int'(ide_req_taskfile[23:16]) - 1;
+                end
+                if (lba + count > total) begin
+                    ide_resp_status <= ST_READY | ST_ERR;
+                    ide_resp_error <= 8'h10;
+                end
+                else if (cmd == 8'h20 || cmd == 8'h21) begin
+                    ide_op = IDE_READ;
+                    ide_lba = lba;
+                    ide_left = count;
+                    srv_kind <= K_HD_READ;
+                    srv_base <= lba * 512;
+                    ide_resp_status <= ST_READY | ST_DRQ;
+                end
+                else if (cmd == 8'h30 || cmd == 8'h31) begin
+                    ide_op = IDE_WRITE;
+                    ide_lba = lba;
+                    ide_left = count;
+                    ide_resp_status <= ST_READY | ST_DRQ;
+                    ide_resp_host_writes <= 1'b1;
+                end
+                else begin
+                    ide_resp_status <= ST_READY;
+                end
+            end
+            8'hEC: begin
+                identify(total);
+                srv_kind <= K_IDENT;
+                ide_resp_status <= ST_READY | ST_DRQ;
+            end
+            8'h91, 8'hEF, 8'h1?, 8'h7?: begin
+                ide_resp_status <= ST_READY;
+            end
+            default: begin
+                ide_resp_status <= ST_READY | ST_ERR;
+                ide_resp_error <= 8'h04;
+            end
+        endcase
+    endtask
+
+    // IDENTIFY DEVICE data: words little endian, strings with the first character high
+    task automatic identify(input int total);
+        string model;
+        for (int i = 0; i < 512; i++) begin
+            ident[i] = 8'h00;
+        end
+        put_word(0, 16'h0040);
+        put_word(1, 16'(hd_cyls));
+        put_word(3, 16'(hd_heads));
+        put_word(6, 16'(hd_spt));
+        put_word(49, 16'h0200);
+        put_word(53, 16'h0001);
+        put_word(54, 16'(hd_cyls));
+        put_word(55, 16'(hd_heads));
+        put_word(56, 16'(hd_spt));
+        put_word(57, 16'(total));
+        put_word(58, 16'(total >> 16));
+        put_word(60, 16'(total));
+        put_word(61, 16'(total >> 16));
+        model = "PCXT SIM DISK";
+        for (int i = 0; i < 40; i++) begin
+            ident[2 * (27 + i / 2) + ((i % 2) ? 0 : 1)] = (i < model.len()) ? model[i] : 8'h20;
+        end
+    endtask
+
+    task automatic put_word(input int w, input logic [15:0] v);
+        ident[2 * w] = v[7:0];
+        ident[2 * w + 1] = v[15:8];
+    endtask
+
+    // Option ROM: block memory on the board, address read at the end of each cycle
+    always @(posedge clk) begin
+        optrom_rdata <= (mem_addr[13:0] < 14'd12288) ? optrom[mem_addr[13:0]] : 8'hFF;
     end
 
     // Keyboard Queue, filled by OP_KEY
@@ -318,6 +494,23 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         fd_heads = {2'd2, 2'd2};
         fd_sectors = {8'd9, 8'd9};
         fdc_busy = 1'b0;
+        ide_busy = 1'b0;
+        hd_present = 1'b0;
+        hd_cyls = 0;
+        hd_heads = 0;
+        hd_spt = 0;
+        ide_op = 0;
+        ide_lba = 0;
+        ide_left = 0;
+        srv_kind = 0;
+        ide_resp_status = 8'h50;
+        ide_resp_error = 8'h00;
+        ide_resp_host_writes = 1'b0;
+        ide_buf_en = 1'b0;
+        ide_buf_we = 1'b0;
+        for (int i = 0; i < 12288; i++) begin
+            optrom[i] = 8'hFF;
+        end
         srv_on = 1'b0;
         srv_n = 0;
         fdc_buf_en = 1'b0;
@@ -409,6 +602,20 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
                 fd_cyls[cmd_addr[0]] = cmd_data[15:8];
                 fd_heads[cmd_addr[0]] = cmd_data[17:16];
                 fd_sectors[cmd_addr[0]] = cmd_data[31:24];
+            end
+            OP_HDISK: begin
+                for (int i = 0; i < 8; i++) begin
+                    hd_image[int'(cmd_addr[23:0]) + i] = cmd_data[8 * i +: 8];
+                end
+            end
+            OP_HDGEOM: begin
+                hd_present = 1'b1;
+                hd_cyls = int'(cmd_data[15:0]);
+                hd_heads = int'(cmd_data[23:16]);
+                hd_spt = int'(cmd_data[31:24]);
+            end
+            OP_OPTROM: begin
+                optrom[cmd_addr[13:0]] = cmd_data[7:0];
             end
             OP_DISK: begin
                 for (int i = 0; i < 8; i++) begin

@@ -4,7 +4,7 @@
 // the buffer's port A). Sequence: task file and status reads, a read command with two
 // sectors (the MicroBlaze fills the buffer twice, the host reads 512 bytes through ports 0
 // and 1 each time), a write command with one sector (the host writes, the MicroBlaze checks
-// the buffer), and the disabled controller reading FFh.
+// the buffer), the absent slave (status 00h), and the disabled controller reading FFh.
 module tb_xtide import periph_pkg::*; ();
     logic        clk, ce, rst, enable, cs;
     io_req_t     io;
@@ -211,6 +211,18 @@ module tb_xtide import periph_pkg::*; ();
         mb_answer(8'h50, 1'b0);
         port_rd(4'hE, d);
         check("status after the write", d, 8'h50);
+
+        // Absent slave: status 00h, commands ignored, the master unchanged
+        port_wr(4'h6, 8'hF0);
+        port_rd(4'hE, d);
+        check("slave status", d, 8'h00);
+        port_wr(4'hE, 8'hEC);
+        repeat (100) @(posedge clk);
+        #1;
+        check("no request for the slave", 8'(busy), 8'h00);
+        port_wr(4'h6, 8'hE0);
+        port_rd(4'hE, d);
+        check("master status", d, 8'h50);
 
         // Disabled: no controller
         enable = 1'b0;

@@ -193,8 +193,8 @@ set_false_path -from [get_ports {SW[*] BTN[*]}]
 # crossings between them go through synchronizers or dual-clock memories.
 set_clock_groups -asynchronous \
     -group [get_clocks -of_objects [get_pins {u_mb/clk_sys u_mb/clk_ref_200}]] \
-    -group [get_clocks -of_objects [get_pins u_clk_pc/inst/mmcm_adv_inst/CLKOUT0]] \
-    -group [get_clocks -of_objects [get_pins {u_clk_hdmi/inst/mmcm_adv_inst/CLKOUT0 u_clk_hdmi/inst/mmcm_adv_inst/CLKOUT1}]]
+    -group [get_clocks -of_objects [get_pins u_clk_pc/clk_out1]] \
+    -group [get_clocks -of_objects [get_pins {u_clk_hdmi/clk_out1 u_clk_hdmi/clk_out2}]]
 
 # The PC system (CPU, motherboard, CGA) and its memories change state only on the clock
 # enable, one PC clock in six (pcxt_clkrst; the reset also ends on a clock enable). Paths

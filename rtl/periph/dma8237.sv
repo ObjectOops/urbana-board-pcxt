@@ -16,8 +16,8 @@ module dma8237 import periph_pkg::*; (
     output logic        hrq,        // A channel is active (after hold_query)
     input  logic        service,    // The active channel transferred one byte
     input  logic        complete,   // The transfer cycle has ended
-    output logic [1:0]  channel,    // Active channel
-    output logic [15:0] addr,       // Current address of the active channel
+    output logic [1:0]  channel,    // Active channel (stored state, valid from the cycle after hrq)
+    output logic [15:0] addr,       // Current address of the active channel (stored state)
     output logic        mem_read,   // Active channel: memory to I/O (read transfer)
     output logic        mem_write,  // Active channel: I/O to memory (write transfer)
     output logic        tc          // Active channel at terminal count, after service
@@ -108,10 +108,13 @@ module dma8237 import periph_pkg::*; (
             hrq = regs_n.active;
         end
 
-        channel = regs_n.channel;
-        addr = regs_n.ch[regs_n.channel].cur_addr;
-        mem_read = regs_n.active && regs_n.ch[regs_n.channel].mode[3:2] == 2'b10;
-        mem_write = regs_n.active && regs_n.ch[regs_n.channel].mode[3:2] == 2'b01;
+        // The active channel from the stored state: the bus uses these in S1 and S2 only, where
+        // the channel was chosen cycles before and no I/O access can change the 8237, so they
+        // equal the working copy there (and the memory paths stay short)
+        channel = regs.channel;
+        addr = regs.ch[regs.channel].cur_addr;
+        mem_read = regs.active && regs.ch[regs.channel].mode[3:2] == 2'b10;
+        mem_write = regs.active && regs.ch[regs.channel].mode[3:2] == 2'b01;
         if (service && regs_n.active) begin
             service_channel();
         end

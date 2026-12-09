@@ -284,8 +284,10 @@ set_property PACKAGE_PIN T4 [get_ports {ddr3_ck_n[0]}]
 
 set_property INTERNAL_VREF 0.675 [get_iobanks 34]
 
-# The DDR3 controller's clock is asynchronous to the PC clock; the adapter crosses through
-# an asynchronous FIFO and a synchronized toggle
+# The DDR3 controller's clocks all come from its own 100 MHz input (sys_clk_p) and are
+# asynchronous to the board clocks from clk_100MHz (PC, MicroBlaze, HDMI, the 200 MHz IDELAY
+# reference). The crossings go through an asynchronous FIFO, a synchronized toggle, and the
+# controller's own reset synchronizers.
 set_clock_groups -asynchronous \
-    -group [get_clocks -of_objects [get_pins u_mem/u_mig/ui_clk]] \
-    -group [get_clocks -of_objects [get_pins u_clk_pc/inst/mmcm_adv_inst/CLKOUT0]]
+    -group [get_clocks -include_generated_clocks sys_clk_p] \
+    -group [get_clocks -include_generated_clocks clk_100MHz]

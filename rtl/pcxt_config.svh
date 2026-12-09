@@ -6,7 +6,7 @@
 // Switching builds also takes a project change in Vivado: the constraints file
 // xdc/urbana_ddr3.xdc must be enabled for the DDR3 build and disabled (Disable File) for the
 // block RAM build, whose design has none of its ports or the MIG instance it refers to.
-// `define PCXT_MEM_DDR3
+`define PCXT_MEM_DDR3
 
 // RAM size in 16 KB blocks; the block RAM size must match the ram_bram IP (98304 bytes)
 `ifdef PCXT_MEM_DDR3

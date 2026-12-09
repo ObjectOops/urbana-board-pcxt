@@ -7,6 +7,9 @@ disk services (INT 13h, so the floppy controller and DMA):
      sector k is filled with byte k: "READ OK", else "READ ERROR";
   2. writes 512 bytes of A5h to cylinder 0, head 1, sector 9, reads them back to
      0000:A000, and compares: "WRITE OK", else "WRITE ERROR";
+  3. reads the first sector of hard disk 80h (served by an option ROM such as the XTIDE
+     Universal BIOS) to 0000:B000 and checks the 55AAh signature: "HDD OK", else "HDD ERROR"
+     (also when there is no hard disk);
 then halts. The screen shows the results.
 
 Usage: mkfloppy.py OUTPUT
@@ -34,6 +37,10 @@ class Asm:
 
     def jcc(self, opcode, name):  # Short jump: opcode, rel8
         self.items.append(('rel8', opcode, name))
+
+    def jfar(self, opcode, name):  # Conditional jump of any distance: inverted jcc over a near jmp
+        self.b(opcode ^ 1, 0x03)
+        self.items.append(('rel16', 0xE9, name))
 
     def call(self, name):  # Near call: E8, rel16
         self.items.append(('rel16', 0xE8, name))
@@ -96,7 +103,7 @@ def boot_sector():
     a.b(0x31, 0xD2)              # xor dx, dx
     a.b(0xBB); a.w(0x8000)       # mov bx, 8000h
     a.b(0xCD, 0x13)              # int 13h
-    a.jcc(JC, 'rd_err')
+    a.jfar(JC, 'rd_err')
     a.b(0xBE); a.w(0x8000)       # mov si, 8000h
     a.b(0xB2, 0x02)              # mov dl, 2
     a.label('v_sec')
@@ -104,7 +111,7 @@ def boot_sector():
     a.label('v_byte')
     a.b(0xAC)                    # lodsb
     a.b(0x38, 0xD0)              # cmp al, dl
-    a.jcc(JNE, 'rd_err')
+    a.jfar(JNE, 'rd_err')
     a.jcc(LOOP, 'v_byte')
     a.b(0xFE, 0xC2)              # inc dl
     a.b(0x80, 0xFA, 0x0A)        # cmp dl, 10
@@ -122,21 +129,37 @@ def boot_sector():
     a.b(0xBA); a.w(0x0100)       # mov dx, 0100h
     a.b(0xBB); a.w(0x9000)       # mov bx, 9000h
     a.b(0xCD, 0x13)              # int 13h
-    a.jcc(JC, 'wr_err')
+    a.jfar(JC, 'wr_err')
     a.b(0xB8); a.w(0x0201)       # mov ax, 0201h
     a.b(0xB9); a.w(0x0009)       # mov cx, 0009h
     a.b(0xBA); a.w(0x0100)       # mov dx, 0100h
     a.b(0xBB); a.w(0xA000)       # mov bx, 0A000h
     a.b(0xCD, 0x13)              # int 13h
-    a.jcc(JC, 'wr_err')
+    a.jfar(JC, 'wr_err')
     a.b(0xBE); a.w(0xA000)       # mov si, 0A000h
     a.b(0xB9); a.w(512)          # mov cx, 512
     a.label('w_byte')
     a.b(0xAC)                    # lodsb
     a.b(0x3C, 0xA5)              # cmp al, 0A5h
-    a.jcc(JNE, 'wr_err')
+    a.jfar(JNE, 'wr_err')
     a.jcc(LOOP, 'w_byte')
     a.b(0xBE); a.addr('m_write') # mov si, m_write
+    a.call('print')
+
+    # Read the master boot record of hard disk 80h and check its signature
+    a.b(0xB8); a.w(0x0201)       # mov ax, 0201h
+    a.b(0xB9); a.w(0x0001)       # mov cx, 0001h
+    a.b(0xBA); a.w(0x0080)       # mov dx, 0080h
+    a.b(0xBB); a.w(0xB000)       # mov bx, 0B000h
+    a.b(0xCD, 0x13)              # int 13h
+    a.jfar(JC, 'hd_err')
+    a.b(0x81, 0x3E); a.w(0xB1FE); a.w(0xAA55)  # cmp word [0B1FEh], 0AA55h
+    a.jfar(JNE, 'hd_err')
+    a.b(0xBE); a.addr('m_hd')    # mov si, m_hd
+    a.call('print')
+    a.jcc(JMP8, 'halt')
+    a.label('hd_err')
+    a.b(0xBE); a.addr('m_hderr') # mov si, m_hderr
     a.call('print')
     a.jcc(JMP8, 'halt')
 
@@ -164,7 +187,8 @@ def boot_sector():
     a.b(0xC3)                    # ret
 
     for name, text in [('m_boot', 'BOOT OK'), ('m_read', 'READ OK'), ('m_write', 'WRITE OK'),
-                       ('m_rderr', 'READ ERROR'), ('m_wrerr', 'WRITE ERROR')]:
+                       ('m_rderr', 'READ ERROR'), ('m_wrerr', 'WRITE ERROR'), ('m_hd', 'HDD OK'),
+                       ('m_hderr', 'HDD ERROR')]:
         a.label(name)
         a.items.append(text.encode() + b'\r\n\0')
 

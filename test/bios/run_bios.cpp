@@ -51,7 +51,7 @@
 namespace {
 
 // Command port of tb_pcxt.sv, keep in step
-enum Op : uint32_t { OP_NOP, OP_ROM, OP_MEM, OP_CONFIG, OP_RESET, OP_RUN, OP_READ, OP_KEY, OP_FLOPPY, OP_DISK };
+enum Op : uint32_t { OP_NOP, OP_ROM, OP_MEM, OP_CONFIG, OP_RESET, OP_RUN, OP_READ, OP_KEY, OP_FLOPPY, OP_DISK, OP_HDISK, OP_HDGEOM, OP_OPTROM };
 
 enum Item : uint32_t {
     RD_VRAM = 0x0000, RD_CYCLES = 0x1000, RD_CGA = 0x1001, RD_VWRITES = 0x1002,
@@ -76,6 +76,9 @@ struct Options {
     bool cga_waits = true;
     std::string frame;
     std::string floppy[2];
+    std::string xub;
+    std::string hd;
+    unsigned hd_c = 0, hd_h = 0, hd_s = 0;
 };
 
 // The testbench through its top-level ports
@@ -539,6 +542,18 @@ bool parse(int argc, char** argv, Options& o) {
         else if (a == "--fdb") {
             o.floppy[1] = next();
         }
+        else if (a == "--xub") {
+            o.xub = next();
+        }
+        else if (a == "--hd") {
+            o.hd = next();
+        }
+        else if (a == "--hd-geometry") {
+            if (std::sscanf(next().c_str(), "%u,%u,%u", &o.hd_c, &o.hd_h, &o.hd_s) != 3) {
+                std::cerr << "--hd-geometry needs C,H,S\n";
+                return false;
+            }
+        }
         else if (a == "--vcd") {
             o.vcd = true;
             o.vcd_from = std::stoull(next());
@@ -624,6 +639,43 @@ void load_floppy(Bench& b, unsigned d, const std::string& path) {
     b.command(OP_FLOPPY, d, 1u | (g->cyls << 8) | (g->heads << 16) | (g->sectors << 24));
 }
 
+// Loads the option ROM at C8000h (at most 12 KB)
+void load_optrom(Bench& b, const std::string& path) {
+    const std::vector<uint8_t> rom = load_file(path);
+    if (rom.empty() || rom.size() > 12288) {
+        throw std::runtime_error(path + ": the option ROM must be 1 to 12288 bytes");
+    }
+    for (size_t i = 0; i < rom.size(); i++) {
+        b.command(OP_OPTROM, static_cast<uint32_t>(i), rom[i]);
+    }
+}
+
+// Loads a raw hard disk image; geometry from the options, else 16 heads and 63 sectors
+// per track (as scripts/disk/mkflash.py)
+void load_hd(Bench& b, const Options& o) {
+    const std::vector<uint8_t> img = load_file(o.hd);
+    unsigned c = o.hd_c, h = o.hd_h, s = o.hd_s;
+    if (img.size() > (1u << 24) || img.size() % 512 != 0) {
+        throw std::runtime_error(o.hd + ": the hard disk image must be a multiple of 512 bytes, at most 16 MB");
+    }
+    if (c == 0) {
+        h = 16;
+        s = 63;
+        c = static_cast<unsigned>(img.size() / (h * s * 512));
+    }
+    if (c == 0 || uint64_t(c) * h * s * 512 > img.size()) {
+        throw std::runtime_error(o.hd + ": the geometry does not fit the image");
+    }
+    for (size_t i = 0; i < img.size(); i += 8) {
+        uint64_t v = 0;
+        for (size_t k = 0; k < 8; k++) {
+            v |= uint64_t(img[i + k]) << (8 * k);
+        }
+        b.command(OP_HDISK, static_cast<uint32_t>(i), v);
+    }
+    b.command(OP_HDGEOM, 0, c | (h << 16) | (s << 24));
+}
+
 // Writes the I/O log entries collected in the last batch
 void drain_log(Bench& b, std::ofstream& log) {
     const uint64_t v = b.read(RD_LOGLEN);
@@ -673,6 +725,12 @@ int main(int argc, char** argv) {
             if (!o.floppy[d].empty()) {
                 load_floppy(b, d, o.floppy[d]);
             }
+        }
+        if (!o.xub.empty()) {
+            load_optrom(b, o.xub);
+        }
+        if (!o.hd.empty()) {
+            load_hd(b, o);
         }
         b.command(OP_RESET);
         if (o.skip_ram_test) {

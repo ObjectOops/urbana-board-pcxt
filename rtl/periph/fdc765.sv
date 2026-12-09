@@ -147,10 +147,15 @@ module fdc765 import periph_pkg::*; (
         // Past the end of the image a read returns FFh
         if (dma_rd && regs_n.op == OP_READ && chs_valid(regs_n.op_c, regs_n.op_h, regs_n.op_s, regs_n.op_n)) begin
             if (data_valid(regs_n)) begin
-                dma_rdata = disk_rdata;
                 disk_rd = 1'b1;
             end
             advance_byte();
+        end
+        // The byte itself is chosen from the stored state: in the DMA transfer cycle the bus
+        // carries no I/O access, so it equals the working copy, and the memory write path does
+        // not run through this cycle's command logic
+        if (regs.op == OP_READ && chs_valid(regs.op_c, regs.op_h, regs.op_s, regs.op_n) && data_valid(regs)) begin
+            dma_rdata = disk_rdata;
         end
         if (dma_wr && regs_n.op == OP_WRITE && regs_n.bytes_left != '0) begin
             disk_wr = data_valid(regs_n);
