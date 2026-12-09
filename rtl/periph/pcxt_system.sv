@@ -22,7 +22,7 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
     output logic        vram_rd, vram_wr,
     input  logic [7:0]  vram_rdata,
     input  logic [7:0]  rom_rdata,
-    input  logic [7:0]  optrom_rdata, // Hard disk option ROM, C8000h
+    input  logic [7:0]  optrom_rdata, // Hard disk option ROM, C8000h to CAFFFh
 
     // CGA registers and dot clock phase
     output io_req_t     cga_io,
@@ -102,6 +102,20 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
     logic [7:0]  disk_rdata, disk_wdata, disk_cyls, disk_sectors, ide_rdata;
     logic [1:0]  disk_heads;
 
+    // Settings from the MicroBlaze (synchronized outside, changing rarely), stored at clock
+    // enables so that the logic behind them is clock-enabled logic like the rest
+    typedef struct packed {
+        logic            cga_wait_en;
+        logic            ide_enable;
+        logic [1:0]      fd_present;
+        logic [1:0]      fd_wp;
+        logic [1:0][7:0] fd_cyls;
+        logic [1:0][1:0] fd_heads;
+        logic [1:0][7:0] fd_sectors;
+    } cfg_t;
+
+    cfg_t cfg;
+
     // Peripherals
     logic [7:0] pic_rdata, inta_rdata, pit_rdata, ppi_rdata, irq_mid, irq;
     logic [2:0] pit_out, pit_out_next;
@@ -147,7 +161,7 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
         .rom_rdata(rom_rdata),
         .optrom_rdata(optrom_rdata),
         .cga_phase(cga_phase),
-        .cga_wait_en(cga_wait_en),
+        .cga_wait_en(cfg.cga_wait_en),
         .io(io),
         .io_dev(io_dev),
         .dma_rdata(dma_rdata),
@@ -266,8 +280,8 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
         .dma_rd(fdc_dma_rd),
         .dma_rdata(fdc_dma_rdata),
         .dma_eop(fdc_eop),
-        .disk_present({2'b00, fd_present}),
-        .disk_wp({2'b00, fd_wp}),
+        .disk_present({2'b00, cfg.fd_present}),
+        .disk_wp({2'b00, cfg.fd_wp}),
         .disk_cyls(disk_cyls),
         .disk_heads(disk_heads),
         .disk_sectors(disk_sectors),
@@ -309,7 +323,7 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
         .clk(clk),
         .ce(ce),
         .rst(rst),
-        .enable(ide_enable),
+        .enable(cfg.ide_enable),
         .cs(io_dev == DEV_IDE),
         .io(io),
         .rdata(ide_rdata),
@@ -339,9 +353,16 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
         cpu_bus = bus;
         // The floppy controller sees the geometry of the drive it has selected (drives C
         // and D are absent)
-        disk_cyls = fd_cyls[disk_drive[0]];
-        disk_heads = fd_heads[disk_drive[0]];
-        disk_sectors = fd_sectors[disk_drive[0]];
+        disk_cyls = cfg.fd_cyls[disk_drive[0]];
+        disk_heads = cfg.fd_heads[disk_drive[0]];
+        disk_sectors = cfg.fd_sectors[disk_drive[0]];
+    end
+
+    always_ff @(posedge clk) begin
+        if (ce) begin
+            cfg <= '{cga_wait_en: cga_wait_en, ide_enable: ide_enable, fd_present: fd_present, fd_wp: fd_wp,
+                     fd_cyls: fd_cyls, fd_heads: fd_heads, fd_sectors: fd_sectors};
+        end
     end
 
 endmodule

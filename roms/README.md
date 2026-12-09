@@ -17,5 +17,21 @@ The same 8192 bytes as a Vivado coefficient file, for the `bios_rom` block memor
 
 ## optrom_blank.coe
 
-8192 bytes of FFh for the `xub_rom` block memory IP (option ROM at C8000h) until an XTIDE
+12288 bytes of FFh for the `xub_rom` block memory IP (option ROM at C8000h to CAFFFh) until an XTIDE
 Universal BIOS image is configured: without the 55AAh signature the BIOS skips the area.
+
+## XTIDE_UNIVERSAL_BIOS_R631_XTL.BIN
+
+XTIDE Universal BIOS r631 (2025-02-01), large XT build (`ide_xtl.bin`), 12288 bytes, mapped at
+C8000h to CAFFFh. Configured for one XT-IDE controller, revision 2 register layout (address bits
+0 and 3 swapped), base port 300h, control block 308h, no interrupt; the board's `rtl/periph/xtide.sv`
+implements that controller.
+
+- XTIDE Universal BIOS: https://www.xtideuniversalbios.org/ (source and releases).
+- License: GNU General Public License v2, full text in `LICENSE-XTIDE-Universal-BIOS.txt`. The GPL
+  applies to this ROM image only.
+- The image is unmodified. It was taken from the MartyPC emulator's media (https://github.com/dbalsom/martypc),
+  which ships it for its XT-IDE emulation.
+- MD5: `43f3cf6271b3f7009639b30018d96039`.
+- `XTIDE_UNIVERSAL_BIOS_R631_XTL.coe`: the same bytes as a Vivado coefficient file, the init file of
+  the `xub_rom` block memory IP (in place of `optrom_blank.coe`).

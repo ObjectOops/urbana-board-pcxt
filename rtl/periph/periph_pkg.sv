@@ -20,7 +20,7 @@ package periph_pkg;
         MEM_NONE,  // Open bus, reads FFh
         MEM_RAM,   // Conventional RAM from 0 to the configured size
         MEM_VRAM,  // CGA video RAM, B8000h to BFFFFh
-        MEM_OPTROM, // Hard disk option ROM, C8000h to C9FFFh
+        MEM_OPTROM, // Hard disk option ROM, C8000h to CAFFFh (12 KB)
         MEM_ROM    // BIOS ROM, FE000h to FFFFFh
     } mem_region_t;
 

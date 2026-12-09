@@ -47,7 +47,7 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
     output logic        vram_rd, vram_wr,
     input  logic [7:0]  vram_rdata,
     input  logic [7:0]  rom_rdata,    // BIOS ROM byte at mem_addr[12:0]
-    input  logic [7:0]  optrom_rdata, // Option ROM byte at mem_addr[12:0]
+    input  logic [7:0]  optrom_rdata, // Option ROM byte at mem_addr[13:0] (C8000h is 0)
     input  logic [3:0]  cga_phase, // CGA dot clock count mod 16 at the start of this cycle
     input  logic        cga_wait_en,
 
@@ -423,7 +423,7 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
         else if (addr[19:15] == 5'b10111) begin
             return MEM_VRAM;
         end
-        else if (addr[19:13] == 7'b1100100) begin
+        else if (addr[19:12] inside {8'hC8, 8'hC9, 8'hCA}) begin
             return MEM_OPTROM;
         end
         else if (addr[19:13] == 7'b1111111) begin

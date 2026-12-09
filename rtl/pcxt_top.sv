@@ -399,11 +399,12 @@ module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
         .douta(rom_rdata)
     );
 
-    // Hard disk option ROM at C8000h (XTIDE Universal BIOS): block memory IP, as the BIOS ROM
+    // Hard disk option ROM at C8000h to CAFFFh (XTIDE Universal BIOS, 12 KB): block memory IP,
+    // as the BIOS ROM
     xub_rom u_xub (
         .clka(clk_pc),
         .ena(ce),
-        .addra(mem_addr[12:0]),
+        .addra(mem_addr[13:0]),
         .douta(optrom_rdata)
     );
 

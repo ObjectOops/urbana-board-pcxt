@@ -192,7 +192,7 @@ set_false_path -from [get_ports {SW[*] BTN[*]}]
 # Clock domains: system (MicroBlaze, 100 MHz), PC (28.636 MHz), HDMI (pixel and 5x). All
 # crossings between them go through synchronizers or dual-clock memories.
 set_clock_groups -asynchronous \
-    -group [get_clocks -of_objects [get_pins -hier -filter {NAME =~ u_mb/clk_wiz_1/inst/mmcm_adv_inst/CLKOUT*}]] \
+    -group [get_clocks -of_objects [get_pins {u_mb/clk_sys u_mb/clk_ref_200}]] \
     -group [get_clocks -of_objects [get_pins u_clk_pc/inst/mmcm_adv_inst/CLKOUT0]] \
     -group [get_clocks -of_objects [get_pins {u_clk_hdmi/inst/mmcm_adv_inst/CLKOUT0 u_clk_hdmi/inst/mmcm_adv_inst/CLKOUT1}]]
 
