@@ -46,14 +46,15 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
     output logic        ram_late,  // A RAM read waits for ram_ready in this cycle
     output logic        vram_rd, vram_wr,
     input  logic [7:0]  vram_rdata,
-    input  logic [7:0]  rom_rdata, // ROM byte at mem_addr[12:0]
+    input  logic [7:0]  rom_rdata,    // BIOS ROM byte at mem_addr[12:0]
+    input  logic [7:0]  optrom_rdata, // Option ROM byte at mem_addr[12:0]
     input  logic [3:0]  cga_phase, // CGA dot clock count mod 16 at the start of this cycle
     input  logic        cga_wait_en,
 
     // I/O devices
     output io_req_t     io,
     output io_dev_t     io_dev,
-    input  logic [7:0]  dma_rdata, pic_rdata, pit_rdata, ppi_rdata, cga_rdata, fdc_rdata,
+    input  logic [7:0]  dma_rdata, pic_rdata, pit_rdata, ppi_rdata, cga_rdata, fdc_rdata, ide_rdata,
     input  logic [7:0]  inta_rdata, // Data of an INTA cycle, from the PIC
     output logic        inta,       // INTA transfer cycle
 
@@ -406,6 +407,9 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
             10'b11_1111_0???: begin
                 return DEV_FDC;
             end
+            10'b11_0000_????: begin
+                return DEV_IDE;
+            end
             default: begin
                 return DEV_NONE;
             end
@@ -418,6 +422,9 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
         end
         else if (addr[19:15] == 5'b10111) begin
             return MEM_VRAM;
+        end
+        else if (addr[19:13] == 7'b1100100) begin
+            return MEM_OPTROM;
         end
         else if (addr[19:13] == 7'b1111111) begin
             return MEM_ROM;
@@ -453,6 +460,9 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
             MEM_VRAM: begin
                 return vram_rdata;
             end
+            MEM_OPTROM: begin
+                return optrom_rdata;
+            end
             MEM_ROM: begin
                 return rom_rdata;
             end
@@ -484,6 +494,9 @@ module pcxt_bus import cpu8088_pkg::*, periph_pkg::*; #(
             end
             DEV_FDC: begin
                 return fdc_rdata;
+            end
+            DEV_IDE: begin
+                return ide_rdata;
             end
             default: begin // Unmapped and write-only ports
                 return 8'hFF;

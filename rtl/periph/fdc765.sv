@@ -8,7 +8,9 @@
 // "ready changed" code (ST0 bits 7 and 6 set), as the BIOS expects after a reset.
 // Commands: Specify, Sense Interrupt, Sense Drive Status, Recalibrate, Seek, Read Data,
 // Write Data, Format Track, Read ID. Disk bytes come from the disk port, addressed by
-// drive and byte offset in a raw image.
+// drive and byte offset in a raw image. The disk port may hold back data transfers: the
+// DMA request is withheld while disk_ready is false (the byte at disk_offset is not
+// available yet). disk_op tells the port which data transfer is in progress.
 module fdc765 import periph_pkg::*; (
     input  logic        clk,
     input  logic        ce,         // One CPU cycle per pulse
@@ -36,6 +38,8 @@ module fdc765 import periph_pkg::*; (
     input  logic [7:0]  disk_sectors,
     output logic [1:0]  disk_drive,
     output logic [20:0] disk_offset,      // Byte offset in the image
+    output logic [1:0]  disk_op,          // Data transfer in progress: 0 none, 1 read, 2 write
+    input  logic        disk_ready,       // The byte at disk_offset can be transferred
     output logic        disk_rd,
     input  logic [7:0]  disk_rdata,
     output logic        disk_wr,
@@ -136,7 +140,8 @@ module fdc765 import periph_pkg::*; (
             write_data(io.wdata);
         end
         irq_mid = regs_n.irq;
-        drq_mid = regs_n.drq;
+        drq_mid = regs_n.drq && disk_ready;
+        disk_op = (regs.op == OP_READ) ? 2'd1 : (regs.op == OP_WRITE) ? 2'd2 : 2'd0;
 
         // Clocked Phase: the DMA byte of state S2, terminal count, then the slow tick
         // Past the end of the image a read returns FFh

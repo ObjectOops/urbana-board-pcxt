@@ -59,6 +59,8 @@ void printHex (u32 data, unsigned channel)
 	XGpio_DiscreteWrite (&Gpio_hex, channel, data);
 }
 
+/* The starter's demo loop; the board firmware's main is pcxt/pcxt_main.c */
+#ifdef LW_USB_DEMO_MAIN
 int main() {
     init_platform();
     XGpio_Initialize(&Gpio_hex, XPAR_GPIO_USB_KEYCODE_DEVICE_ID);
@@ -146,3 +148,4 @@ int main() {
     cleanup_platform();
 	return 0;
 }
+#endif

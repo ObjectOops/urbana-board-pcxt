@@ -11,15 +11,17 @@ package periph_pkg;
         DEV_PAGE, // DMA page registers, 081h, 082h, 083h, and 087h
         DEV_NMI,  // NMI mask register, 0A0h to 0BFh, write only
         DEV_CGA,  // CGA, 3D0h to 3DFh
-        DEV_FDC   // Floppy disk controller, 3F0h to 3F7h
+        DEV_FDC,  // Floppy disk controller, 3F0h to 3F7h
+        DEV_IDE   // XT-IDE hard disk controller, 300h to 30Fh
     } io_dev_t;
 
     // Memory regions of the CPU address space
-    typedef enum logic [1:0] {
-        MEM_NONE, // Open bus, reads FFh
-        MEM_RAM,  // Conventional RAM from 0 to the configured size
-        MEM_VRAM, // CGA video RAM, B8000h to BFFFFh
-        MEM_ROM   // BIOS ROM, FE000h to FFFFFh
+    typedef enum logic [2:0] {
+        MEM_NONE,  // Open bus, reads FFh
+        MEM_RAM,   // Conventional RAM from 0 to the configured size
+        MEM_VRAM,  // CGA video RAM, B8000h to BFFFFh
+        MEM_OPTROM, // Hard disk option ROM, C8000h to C9FFFh
+        MEM_ROM    // BIOS ROM, FE000h to FFFFFh
     } mem_region_t;
 
     // I/O access as a peripheral sees it. The strobes are true for one CPU cycle, the

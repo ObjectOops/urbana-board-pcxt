@@ -1,6 +1,6 @@
 # Build and run the interactive XSI simulation of the PC/XT system (tb_pcxt) with a BIOS.
-# Needs the Vivado environment (XILINX_VIVADO) and the generated ucode_rom, cga_vram, and
-# cga_fb IPs.
+# Needs the Vivado environment (XILINX_VIVADO) and the generated ucode_rom, cga_vram,
+# cga_fb, and sector_buf IPs.
 # On Windows, run make.bat, which uses the MinGW make and compilers that come with Vivado.
 #
 #   make                                     build everything into build/
@@ -66,13 +66,15 @@ SV := \
     $(ROOT)/rtl/periph/pic8259.sv \
     $(ROOT)/rtl/periph/pit8253.sv \
     $(ROOT)/rtl/periph/ppi8255.sv \
+    $(ROOT)/rtl/periph/fdc_disk_bridge.sv \
+    $(ROOT)/rtl/periph/xtide.sv \
     $(ROOT)/rtl/periph/pcxt_system.sv \
     $(ROOT)/rtl/video/video_pkg.sv \
     $(ROOT)/rtl/video/vga_timing.sv \
     $(ROOT)/rtl/video/cga.sv \
     $(ROOT)/rtl/video/cga_scan.sv \
     tb_pcxt.sv
-IP_SIM := $(ROOT)/ip/ucode_rom/sim/ucode_rom.v $(ROOT)/ip/cga_vram/sim/cga_vram.v $(ROOT)/ip/cga_fb/sim/cga_fb.v
+IP_SIM := $(ROOT)/ip/ucode_rom/sim/ucode_rom.v $(ROOT)/ip/cga_vram/sim/cga_vram.v $(ROOT)/ip/cga_fb/sim/cga_fb.v $(ROOT)/ip/sector_buf/sim/sector_buf.v
 ROM_FILES := $(B)/pla.mem $(B)/xlat.mem $(B)/group.mem $(B)/cga_font.mem $(B)/ucode_rom.mif
 # xelab optimization level. Run "make clean" after changing it, the snapshots do not
 # depend on it. Vivado 2022.2 xelab crashes at --O1 and above (EXCEPTION_ACCESS_VIOLATION,

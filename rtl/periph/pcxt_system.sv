@@ -1,7 +1,9 @@
-// PC/XT 5160 system: the 8088 core, the system bus, and the motherboard peripherals.
-// Memory and the CGA card are outside: RAM, video RAM, and ROM through the memory
-// ports, CGA registers through the CGA I/O port. The keyboard is a scancode stream.
-// Memories read mem_addr at the end of each cycle and answer in the next, see pcxt_bus.
+// PC/XT 5160 system: the 8088 core, the system bus, the motherboard peripherals, and the
+// disk controllers (floppy with its disk bridge, XT-IDE) whose disks the MicroBlaze serves
+// through two mailboxes. Memory and the CGA card are outside: RAM, video RAM, and ROMs
+// through the memory ports, CGA registers through the CGA I/O port. The keyboard is a
+// scancode stream. Memories read mem_addr at the end of each cycle and answer in the next,
+// see pcxt_bus.
 module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
     input  logic        clk,
     input  logic        ce,       // One CPU cycle per pulse
@@ -20,6 +22,7 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
     output logic        vram_rd, vram_wr,
     input  logic [7:0]  vram_rdata,
     input  logic [7:0]  rom_rdata,
+    input  logic [7:0]  optrom_rdata, // Hard disk option ROM, C8000h
 
     // CGA registers and dot clock phase
     output io_req_t     cga_io,
@@ -34,18 +37,38 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
 
     output logic        speaker,
 
-    // Floppy images: see fdc765
-    input  logic [3:0]  disk_present,
-    input  logic [3:0]  disk_wp,
-    input  logic [7:0]  disk_cyls,
-    input  logic [1:0]  disk_heads,
-    input  logic [7:0]  disk_sectors,
-    output logic [1:0]  disk_drive,
-    output logic [20:0] disk_offset,
-    output logic        disk_rd,
-    input  logic [7:0]  disk_rdata,
-    output logic        disk_wr,
-    output logic [7:0]  disk_wdata,
+    // Floppy drives A and B: disk present, write protected, geometry
+    input  logic [1:0]       fd_present,
+    input  logic [1:0]       fd_wp,
+    input  logic [1:0][7:0]  fd_cyls,
+    input  logic [1:0][1:0]  fd_heads,
+    input  logic [1:0][7:0]  fd_sectors,
+
+    // Floppy mailbox, see fdc_disk_bridge
+    output logic        fdc_req,
+    input  logic        fdc_busy,
+    output logic        fdc_req_write,
+    output logic [1:0]  fdc_req_drive,
+    output logic [11:0] fdc_req_sector,
+
+    // Hard disk, see xtide
+    input  logic        ide_enable,
+    output logic        ide_req,
+    input  logic        ide_busy,
+    output logic        ide_req_kind,
+    output logic [55:0] ide_req_taskfile,
+    input  logic [7:0]  ide_resp_status,
+    input  logic [7:0]  ide_resp_error,
+    input  logic        ide_resp_host_writes,
+
+    // MicroBlaze ports of the two sector buffers
+    input  logic        buf_clk,
+    input  logic        fdc_buf_en, fdc_buf_we,
+    input  logic        ide_buf_en, ide_buf_we,
+    input  logic [8:0]  buf_addr,
+    input  logic [7:0]  buf_wdata,
+    output logic [7:0]  fdc_buf_rdata,
+    output logic [7:0]  ide_buf_rdata,
 
     // Observation
     output cpu_bus_t  cpu_bus,
@@ -71,6 +94,13 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
     logic        fdc_dma_wr, fdc_dma_rd, fdc_eop;
     logic [7:0]  fdc_rdata, fdc_dma_rdata;
     logic        fdc_irq_mid, fdc_irq, fdc_drq;
+
+    // Floppy disk port and hard disk
+    logic [1:0]  disk_drive, disk_op;
+    logic [20:0] disk_offset;
+    logic        disk_rd, disk_wr, disk_ready;
+    logic [7:0]  disk_rdata, disk_wdata, disk_cyls, disk_sectors, ide_rdata;
+    logic [1:0]  disk_heads;
 
     // Peripherals
     logic [7:0] pic_rdata, inta_rdata, pit_rdata, ppi_rdata, irq_mid, irq;
@@ -115,6 +145,7 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
         .vram_wr(vram_wr),
         .vram_rdata(vram_rdata),
         .rom_rdata(rom_rdata),
+        .optrom_rdata(optrom_rdata),
         .cga_phase(cga_phase),
         .cga_wait_en(cga_wait_en),
         .io(io),
@@ -125,6 +156,7 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
         .ppi_rdata(ppi_rdata),
         .cga_rdata(cga_rdata),
         .fdc_rdata(fdc_rdata),
+        .ide_rdata(ide_rdata),
         .inta_rdata(inta_rdata),
         .inta(inta),
         .pit_tick(pit_tick),
@@ -234,17 +266,66 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
         .dma_rd(fdc_dma_rd),
         .dma_rdata(fdc_dma_rdata),
         .dma_eop(fdc_eop),
-        .disk_present(disk_present),
-        .disk_wp(disk_wp),
+        .disk_present({2'b00, fd_present}),
+        .disk_wp({2'b00, fd_wp}),
         .disk_cyls(disk_cyls),
         .disk_heads(disk_heads),
         .disk_sectors(disk_sectors),
         .disk_drive(disk_drive),
         .disk_offset(disk_offset),
+        .disk_op(disk_op),
+        .disk_ready(disk_ready),
         .disk_rd(disk_rd),
         .disk_rdata(disk_rdata),
         .disk_wr(disk_wr),
         .disk_wdata(disk_wdata)
+    );
+
+    fdc_disk_bridge u_disk (
+        .clk(clk),
+        .ce(ce),
+        .rst(rst),
+        .disk_drive(disk_drive),
+        .disk_offset(disk_offset),
+        .disk_op(disk_op),
+        .disk_wr(disk_wr),
+        .disk_wdata(disk_wdata),
+        .disk_rdata(disk_rdata),
+        .disk_ready(disk_ready),
+        .req(fdc_req),
+        .busy(fdc_busy),
+        .req_write(fdc_req_write),
+        .req_drive(fdc_req_drive),
+        .req_sector(fdc_req_sector),
+        .buf_clk(buf_clk),
+        .buf_en(fdc_buf_en),
+        .buf_we(fdc_buf_we),
+        .buf_addr(buf_addr),
+        .buf_wdata(buf_wdata),
+        .buf_rdata(fdc_buf_rdata)
+    );
+
+    xtide u_ide (
+        .clk(clk),
+        .ce(ce),
+        .rst(rst),
+        .enable(ide_enable),
+        .cs(io_dev == DEV_IDE),
+        .io(io),
+        .rdata(ide_rdata),
+        .req(ide_req),
+        .busy(ide_busy),
+        .req_kind(ide_req_kind),
+        .req_taskfile(ide_req_taskfile),
+        .resp_status(ide_resp_status),
+        .resp_error(ide_resp_error),
+        .resp_host_writes(ide_resp_host_writes),
+        .buf_clk(buf_clk),
+        .buf_en(ide_buf_en),
+        .buf_we(ide_buf_we),
+        .buf_addr(buf_addr),
+        .buf_wdata(buf_wdata),
+        .buf_rdata(ide_buf_rdata)
     );
 
     // Interrupt requests: IRQ0 = timer 0, IRQ1 = keyboard, IRQ6 = floppy. Device selects: the CGA
@@ -256,6 +337,11 @@ module pcxt_system import cpu8088_pkg::*, periph_pkg::*; (
         cga_io.rd = io.rd && io_dev == DEV_CGA;
         cga_io.wr = io.wr && io_dev == DEV_CGA;
         cpu_bus = bus;
+        // The floppy controller sees the geometry of the drive it has selected (drives C
+        // and D are absent)
+        disk_cyls = fd_cyls[disk_drive[0]];
+        disk_heads = fd_heads[disk_drive[0]];
+        disk_sectors = fd_sectors[disk_drive[0]];
     end
 
 endmodule

@@ -7,7 +7,8 @@
 // that missed their deadline (DDR3; always 0 with block RAM).
 // LEDs: 0 to 2 = clocks locked (system, PC, HDMI), 3 = memory ready (DDR3 calibrated),
 // 4 = PC in reset, 5 = speaker, 15 to 6 = MicroBlaze LED register.
-// Speaker volume: SW15 to SW12.
+// The MicroBlaze sets the speaker volume, the video window, the disks, and the keyboard
+// (pcxt_mmio).
 `include "pcxt_config.svh"
 module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
     input  logic        clk_100MHz,
@@ -83,6 +84,25 @@ module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
     logic [31:0] hex_value;
     logic [15:0] mmio_led;
 
+    // Controls and mailboxes from the MicroBlaze (PC clock domain)
+    logic        kbd_valid, pc_hold, cga_wait_en, ide_enable;
+    logic [7:0]  kbd_data;
+    logic [3:0]  volume;
+    logic [6:0]  win_col;
+    logic [9:0]  win_line;
+    logic [1:0]  fd_present, fd_wp;
+    logic [1:0][7:0] fd_cyls, fd_sectors;
+    logic [1:0][1:0] fd_heads;
+    logic        fdc_req, fdc_busy, fdc_req_write;
+    logic [1:0]  fdc_req_drive;
+    logic [11:0] fdc_req_sector;
+    logic        ide_req, ide_busy, ide_req_kind, ide_resp_host_writes;
+    logic [55:0] ide_req_taskfile;
+    logic [7:0]  ide_resp_status, ide_resp_error;
+    logic        fdc_buf_en, fdc_buf_we, ide_buf_en, ide_buf_we;
+    logic [8:0]  buf_addr;
+    logic [7:0]  buf_wdata, fdc_buf_rdata, ide_buf_rdata;
+
     // Flash pins as tristate triples
     logic [3:0]  qspi_i, qspi_o, qspi_t;
     logic        qspi_ss_i, qspi_ss_o, qspi_ss_t;
@@ -93,16 +113,12 @@ module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
 
     // PC/XT system and memory
     logic [19:0] mem_addr;
-    logic [7:0]  mem_wdata, ram_rdata, vram_rdata, rom_rdata, cga_rdata;
+    logic [7:0]  mem_wdata, ram_rdata, vram_rdata, rom_rdata, optrom_rdata, cga_rdata;
     logic        ram_rd, ram_wr, ram_req, ram_ready, ram_late, vram_rd, vram_wr;
     io_req_t     cga_io;
     cpu_bus_t    cpu_bus;
     io_trace_t   io_trace;
     logic        speaker;
-    logic [1:0]  disk_drive;
-    logic [20:0] disk_offset;
-    logic        disk_rd, disk_wr;
-    logic [7:0]  disk_wdata;
     logic        kbd_pop;
 
     // CGA
@@ -197,7 +213,7 @@ module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
         .clk(clk_pc),
         .locked(pc_locked),
         .btn(BTN[0]),
-        .mb_rst(1'b0),
+        .mb_rst(pc_hold),
         .mem_ready(mem_ready),
         .por(pc_por),
         .rst(pc_rst),
@@ -226,7 +242,43 @@ module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
         .sw(SW),
         .btn(BTN),
         .hex(hex_value),
-        .led(mmio_led)
+        .led(mmio_led),
+        .clk_pc(clk_pc),
+        .ce(ce),
+        .kbd_valid(kbd_valid),
+        .kbd_data(kbd_data),
+        .kbd_pop(kbd_pop),
+        .pc_hold(pc_hold),
+        .cga_wait_en(cga_wait_en),
+        .ide_enable(ide_enable),
+        .volume(volume),
+        .win_col(win_col),
+        .win_line(win_line),
+        .fd_present(fd_present),
+        .fd_wp(fd_wp),
+        .fd_cyls(fd_cyls),
+        .fd_heads(fd_heads),
+        .fd_sectors(fd_sectors),
+        .fdc_req(fdc_req),
+        .fdc_busy(fdc_busy),
+        .fdc_req_write(fdc_req_write),
+        .fdc_req_drive(fdc_req_drive),
+        .fdc_req_sector(fdc_req_sector),
+        .ide_req(ide_req),
+        .ide_busy(ide_busy),
+        .ide_req_kind(ide_req_kind),
+        .ide_req_taskfile(ide_req_taskfile),
+        .ide_resp_status(ide_resp_status),
+        .ide_resp_error(ide_resp_error),
+        .ide_resp_host_writes(ide_resp_host_writes),
+        .fdc_buf_en(fdc_buf_en),
+        .fdc_buf_we(fdc_buf_we),
+        .ide_buf_en(ide_buf_en),
+        .ide_buf_we(ide_buf_we),
+        .buf_addr(buf_addr),
+        .buf_wdata(buf_wdata),
+        .fdc_buf_rdata(fdc_buf_rdata),
+        .ide_buf_rdata(ide_buf_rdata)
     );
 
     pcxt_system u_sys (
@@ -247,25 +299,42 @@ module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
         .vram_wr(vram_wr),
         .vram_rdata(vram_rdata),
         .rom_rdata(rom_rdata),
+        .optrom_rdata(optrom_rdata),
         .cga_io(cga_io),
         .cga_rdata(cga_rdata),
         .cga_phase(cga_phase),
-        .cga_wait_en(1'b1),
-        .kbd_valid(1'b0),
-        .kbd_data(8'h00),
+        .cga_wait_en(cga_wait_en),
+        .kbd_valid(kbd_valid),
+        .kbd_data(kbd_data),
         .kbd_pop(kbd_pop),
         .speaker(speaker),
-        .disk_present(4'b0000),
-        .disk_wp(4'b0000),
-        .disk_cyls(8'd40),
-        .disk_heads(2'd2),
-        .disk_sectors(8'd9),
-        .disk_drive(disk_drive),
-        .disk_offset(disk_offset),
-        .disk_rd(disk_rd),
-        .disk_rdata(8'hFF),
-        .disk_wr(disk_wr),
-        .disk_wdata(disk_wdata),
+        .fd_present(fd_present),
+        .fd_wp(fd_wp),
+        .fd_cyls(fd_cyls),
+        .fd_heads(fd_heads),
+        .fd_sectors(fd_sectors),
+        .fdc_req(fdc_req),
+        .fdc_busy(fdc_busy),
+        .fdc_req_write(fdc_req_write),
+        .fdc_req_drive(fdc_req_drive),
+        .fdc_req_sector(fdc_req_sector),
+        .ide_enable(ide_enable),
+        .ide_req(ide_req),
+        .ide_busy(ide_busy),
+        .ide_req_kind(ide_req_kind),
+        .ide_req_taskfile(ide_req_taskfile),
+        .ide_resp_status(ide_resp_status),
+        .ide_resp_error(ide_resp_error),
+        .ide_resp_host_writes(ide_resp_host_writes),
+        .buf_clk(clk_sys),
+        .fdc_buf_en(fdc_buf_en),
+        .fdc_buf_we(fdc_buf_we),
+        .ide_buf_en(ide_buf_en),
+        .ide_buf_we(ide_buf_we),
+        .buf_addr(buf_addr),
+        .buf_wdata(buf_wdata),
+        .fdc_buf_rdata(fdc_buf_rdata),
+        .ide_buf_rdata(ide_buf_rdata),
         .cpu_bus(cpu_bus),
         .io_trace(io_trace)
     );
@@ -330,6 +399,14 @@ module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
         .douta(rom_rdata)
     );
 
+    // Hard disk option ROM at C8000h (XTIDE Universal BIOS): block memory IP, as the BIOS ROM
+    xub_rom u_xub (
+        .clka(clk_pc),
+        .ena(ce),
+        .addra(mem_addr[12:0]),
+        .douta(optrom_rdata)
+    );
+
     cga u_cga (
         .clk(clk_pc),
         .ce(ce),
@@ -356,8 +433,8 @@ module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
         .pix_line(pix_line),
         .pix_wide(pix_wide),
         .pix(pix),
-        .win_col(7'd14),
-        .win_line(10'd2),
+        .win_col(win_col),
+        .win_line(win_line),
         .vclk(clk_hdmi),
         .vrst(!hdmi_locked),
         .rgb(pix_rgb),
@@ -392,7 +469,7 @@ module pcxt_top import cpu8088_pkg::*, periph_pkg::*; (
         .clk(clk_pc),
         .rst(pc_rst),
         .speaker(speaker),
-        .volume(SW[15:12]),
+        .volume(volume),
         .out(SPKL)
     );
 

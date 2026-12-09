@@ -14,6 +14,9 @@ make[.bat] run ARGS="--headless --cycles 2000000"   speed check, prints the fina
 make[.bat] run ARGS="--vcd 100000 2000"       waveform of the batches around cycles 100000 to 102000
 make[.bat] run ARGS="--wdb pcxt.wdb --cycles 50000"   Vivado waveform database of a short run
 make[.bat] run ARGS="--headless --cycles 6000000 --frame boot.ppm"   picture of the CGA output at the end
+make[.bat] run ARGS="--skip-ram-test --fda dos.img"    boot from a floppy image
+python mkfloppy.py build/floppy_test.img              360K test floppy (see below)
+make[.bat] run ARGS="--skip-ram-test --ram 256 --fda floppy_test.img"   floppy DMA test
 ```
 
 Ctrl+] quits. The console must support ANSI escape codes (Windows Terminal or Windows 10+ console).
@@ -33,5 +36,13 @@ Ctrl+] quits. The console must support ANSI escape codes (Windows Terminal or Wi
 | `--io-log-all` | With `--io-log`: logs every I/O access |
 | `--vcd FROM N` | Dumps `pcxt.vcd` for the batches that overlap cycles FROM to FROM+N (debug snapshot) |
 | `--no-cga-waits` | No CGA video RAM wait states (for comparisons with emulators that have none) |
+| `--fda FILE`, `--fdb FILE` | Raw floppy image in drive A or B (160K to 1.44M, geometry from the size); the testbench serves its sectors as the MicroBlaze does on the board. Writes change only the loaded copy. |
 | `--frame FILE` | At exit, writes the captured CGA picture as a 640x480 PPM, as the board's HDMI output shows it |
 | `--wdb FILE` | Writes a Vivado waveform database of every signal for the whole run (debug snapshot); keep the run short with `--cycles` |
+
+## Test floppy
+
+`mkfloppy.py` writes a 360K image whose boot sector checks the floppy path through the BIOS
+(INT 13h): it reads 8 sectors in one call and checks their contents, then writes a sector
+and reads it back. The screen shows `BOOT OK`, `READ OK`, `WRITE OK` (or `READ ERROR` /
+`WRITE ERROR`).

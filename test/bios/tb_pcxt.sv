@@ -24,7 +24,10 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         OP_RESET,  // Clear RAM, then reset the system for a few cycles
         OP_RUN,    // Run data CPU cycles
         OP_READ,   // rd_data = item addr, see read_item
-        OP_KEY     // Queue scancode data for the keyboard
+        OP_KEY,    // Queue scancode data for the keyboard
+        OP_FLOPPY, // Floppy drive addr[0]: data[0] = disk present, data[1] = write protected,
+                   // data[15:8] = cylinders, data[17:16] = heads, data[31:24] = sectors
+        OP_DISK    // Floppy image bytes: drive addr[24], offset addr[20:0], 8 bytes of data
     } op_t;
 
     // I/O log modes
@@ -85,11 +88,25 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
     cpu_bus_t    cpu_bus;
     io_trace_t   io_trace;
     logic        kbd_valid, kbd_pop, speaker;
-    logic [1:0]  disk_drive;
-    logic [20:0] disk_offset;
-    logic        disk_rd, disk_wr;
-    logic [7:0]  disk_wdata;
     logic [7:0]  kbd_data;
+
+    // Floppy images (up to 1.44 MB each), served through the floppy mailbox in place of
+    // the MicroBlaze. The hard disk is absent.
+    localparam int IMAGE_SIZE = 1474560;
+    logic [7:0]  fd_image [2][IMAGE_SIZE];
+    logic [1:0]  fd_present, fd_wp;
+    logic [1:0][7:0] fd_cyls, fd_sectors;
+    logic [1:0][1:0] fd_heads;
+    logic        fdc_req, fdc_busy, fdc_req_write;
+    logic [1:0]  fdc_req_drive;
+    logic [11:0] fdc_req_sector;
+    logic        ide_req, ide_req_kind;
+    logic [55:0] ide_req_taskfile;
+    logic        fdc_buf_en, fdc_buf_we;
+    logic [8:0]  buf_addr;
+    logic [7:0]  buf_wdata, fdc_buf_rdata, ide_buf_rdata;
+    logic        srv_on, srv_write, srv_drive;
+    int          srv_n, srv_base;
 
     pcxt_system u_sys (
         .clk(clk),
@@ -109,6 +126,7 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         .vram_wr(vram_wr),
         .vram_rdata(vram_rdata),
         .rom_rdata(rom_rdata),
+        .optrom_rdata(8'hFF),
         .cga_io(cga_io),
         .cga_rdata(cga_rdata),
         .cga_phase(cga_phase),
@@ -117,17 +135,33 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         .kbd_data(kbd_data),
         .kbd_pop(kbd_pop),
         .speaker(speaker),
-        .disk_present(4'b0000),
-        .disk_wp(4'b0000),
-        .disk_cyls(8'd40),
-        .disk_heads(2'd2),
-        .disk_sectors(8'd9),
-        .disk_drive(disk_drive),
-        .disk_offset(disk_offset),
-        .disk_rd(disk_rd),
-        .disk_rdata(8'hFF),
-        .disk_wr(disk_wr),
-        .disk_wdata(disk_wdata),
+        .fd_present(fd_present),
+        .fd_wp(fd_wp),
+        .fd_cyls(fd_cyls),
+        .fd_heads(fd_heads),
+        .fd_sectors(fd_sectors),
+        .fdc_req(fdc_req),
+        .fdc_busy(fdc_busy),
+        .fdc_req_write(fdc_req_write),
+        .fdc_req_drive(fdc_req_drive),
+        .fdc_req_sector(fdc_req_sector),
+        .ide_enable(1'b0),
+        .ide_req(ide_req),
+        .ide_busy(1'b0),
+        .ide_req_kind(ide_req_kind),
+        .ide_req_taskfile(ide_req_taskfile),
+        .ide_resp_status(8'h00),
+        .ide_resp_error(8'h00),
+        .ide_resp_host_writes(1'b0),
+        .buf_clk(clk),
+        .fdc_buf_en(fdc_buf_en),
+        .fdc_buf_we(fdc_buf_we),
+        .ide_buf_en(1'b0),
+        .ide_buf_we(1'b0),
+        .buf_addr(buf_addr),
+        .buf_wdata(buf_wdata),
+        .fdc_buf_rdata(fdc_buf_rdata),
+        .ide_buf_rdata(ide_buf_rdata),
         .cpu_bus(cpu_bus),
         .io_trace(io_trace)
     );
@@ -196,6 +230,43 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         end
     end
 
+    // Floppy Server: answers a mailbox request as the MicroBlaze firmware does, one buffer
+    // byte per clock (the buffer's port A). A read fills the buffer from the image, a write
+    // copies the buffer into it; the buffer's read data follows its address by one clock,
+    // so a write lags two clocks. Requests take effect at a clock enable (ce = 1 here).
+    always @(posedge clk) begin
+        fdc_buf_en <= 1'b0;
+        fdc_buf_we <= 1'b0;
+        if (!srv_on) begin
+            if (fdc_req) begin
+                srv_on <= 1'b1;
+                fdc_busy <= 1'b1;
+                srv_n <= 0;
+                srv_write <= fdc_req_write;
+                srv_drive <= fdc_req_drive[0];
+                srv_base <= int'(fdc_req_sector) * 512;
+            end
+        end
+        else if (srv_n < 514) begin
+            if (srv_n < 512) begin
+                fdc_buf_en <= 1'b1;
+                buf_addr <= 9'(srv_n);
+                if (!srv_write) begin
+                    fdc_buf_we <= 1'b1;
+                    buf_wdata <= (srv_base + srv_n < IMAGE_SIZE) ? fd_image[srv_drive][srv_base + srv_n] : 8'hFF;
+                end
+            end
+            if (srv_write && srv_n >= 2 && srv_base + srv_n - 2 < IMAGE_SIZE) begin
+                fd_image[srv_drive][srv_base + srv_n - 2] <= fdc_buf_rdata;
+            end
+            srv_n <= srv_n + 1;
+        end
+        else begin
+            srv_on <= 1'b0;
+            fdc_busy <= 1'b0;
+        end
+    end
+
     // Keyboard Queue, filled by OP_KEY
     always_comb begin
         kbd_valid = key_len > 0;
@@ -209,19 +280,27 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         end
     end
 
-    // I/O Log, emptied by the driver between RUN commands
+    // I/O Log, emptied by the driver between RUN commands. With LOG_ALL it also records each
+    // floppy mailbox request as a pseudo port access: port F000h + sector (image offset /
+    // 512), data = {write, drive}.
     always @(posedge clk) begin
         if (!rst && io_trace.valid && (log_mode == LOG_ALL || (log_mode == LOG_UNMAPPED && !io_trace.mapped))) begin
-            if (log_len < LOG_DEPTH) begin
-                log_buf[(log_head + log_len) % LOG_DEPTH] = {cycles[37:0], io_trace.write, io_trace.mapped,
-                                                            io_trace.port, io_trace.data};
-                log_len++;
-            end
-            else begin
-                log_lost++;
-            end
+            log_push({cycles[37:0], io_trace.write, io_trace.mapped, io_trace.port, io_trace.data});
+        end
+        if (!rst && log_mode == LOG_ALL && !srv_on && fdc_req) begin
+            log_push({cycles[37:0], 1'b1, 1'b1, 4'hF, fdc_req_sector, 5'd0, fdc_req_write, fdc_req_drive});
         end
     end
+
+    task automatic log_push(input logic [63:0] e);
+        if (log_len < LOG_DEPTH) begin
+            log_buf[(log_head + log_len) % LOG_DEPTH] = e;
+            log_len++;
+        end
+        else begin
+            log_lost++;
+        end
+    endtask
 
     initial begin
         clk = 1'b0;
@@ -233,6 +312,18 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
         log_mode = LOG_OFF;
         cga_wait_en = 1'b1;
         vram_writes = '0;
+        fd_present = '0;
+        fd_wp = '0;
+        fd_cyls = {8'd40, 8'd40};
+        fd_heads = {2'd2, 2'd2};
+        fd_sectors = {8'd9, 8'd9};
+        fdc_busy = 1'b0;
+        srv_on = 1'b0;
+        srv_n = 0;
+        fdc_buf_en = 1'b0;
+        fdc_buf_we = 1'b0;
+        buf_addr = '0;
+        buf_wdata = '0;
         cycles = '0;
         vcd_open = 1'b0;
         log_head = 0;
@@ -310,6 +401,20 @@ module tb_pcxt import cpu8088_pkg::*, periph_pkg::*; (
                 if (key_len < KEY_DEPTH) begin
                     key_buf[(key_head + key_len) % KEY_DEPTH] = cmd_data[7:0];
                     key_len++;
+                end
+            end
+            OP_FLOPPY: begin
+                fd_present[cmd_addr[0]] = cmd_data[0];
+                fd_wp[cmd_addr[0]] = cmd_data[1];
+                fd_cyls[cmd_addr[0]] = cmd_data[15:8];
+                fd_heads[cmd_addr[0]] = cmd_data[17:16];
+                fd_sectors[cmd_addr[0]] = cmd_data[31:24];
+            end
+            OP_DISK: begin
+                for (int i = 0; i < 8; i++) begin
+                    if (int'(cmd_addr[20:0]) + i < IMAGE_SIZE) begin
+                        fd_image[cmd_addr[24]][int'(cmd_addr[20:0]) + i] = cmd_data[8 * i +: 8];
+                    end
                 end
             end
             default: begin

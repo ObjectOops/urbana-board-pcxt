@@ -14,3 +14,8 @@ GLaBIOS 0.4.0, build `8X` (IBM PC/XT 5160, 8088), dated 07/17/25. 8192 bytes, ma
 
 The same 8192 bytes as a Vivado coefficient file, for the `bios_rom` block memory IP. Same license
 (GPLv3) as the image.
+
+## optrom_blank.coe
+
+8192 bytes of FFh for the `xub_rom` block memory IP (option ROM at C8000h) until an XTIDE
+Universal BIOS image is configured: without the 55AAh signature the BIOS skips the area.

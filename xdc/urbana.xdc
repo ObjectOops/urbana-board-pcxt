@@ -199,6 +199,6 @@ set_clock_groups -asynchronous \
 # The PC system (CPU, motherboard, CGA) and its memories change state only on the clock
 # enable, one PC clock in six (pcxt_clkrst; the reset also ends on a clock enable). Paths
 # between these registers and memories have six clocks.
-set pc_ce_cells [get_cells -quiet -hier -filter {IS_SEQUENTIAL && (NAME =~ u_sys/* || NAME =~ u_cga/* || NAME =~ u_bios/* || NAME =~ u_mem/u_ram/* || NAME =~ u_scan/u_fb* || NAME =~ addr_shown_reg* || NAME =~ late_count_reg*)}]
+set pc_ce_cells [get_cells -quiet -hier -filter {IS_SEQUENTIAL && (NAME =~ u_sys/* || NAME =~ u_cga/* || NAME =~ u_bios/* || NAME =~ u_xub/* || NAME =~ u_mem/u_ram/* || NAME =~ u_scan/u_fb* || NAME =~ addr_shown_reg* || NAME =~ late_count_reg*)}]
 set_multicycle_path -setup 6 -from $pc_ce_cells -to $pc_ce_cells
 set_multicycle_path -hold 5 -from $pc_ce_cells -to $pc_ce_cells

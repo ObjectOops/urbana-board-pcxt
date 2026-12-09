@@ -51,7 +51,7 @@
 namespace {
 
 // Command port of tb_pcxt.sv, keep in step
-enum Op : uint32_t { OP_NOP, OP_ROM, OP_MEM, OP_CONFIG, OP_RESET, OP_RUN, OP_READ, OP_KEY };
+enum Op : uint32_t { OP_NOP, OP_ROM, OP_MEM, OP_CONFIG, OP_RESET, OP_RUN, OP_READ, OP_KEY, OP_FLOPPY, OP_DISK };
 
 enum Item : uint32_t {
     RD_VRAM = 0x0000, RD_CYCLES = 0x1000, RD_CGA = 0x1001, RD_VWRITES = 0x1002,
@@ -75,6 +75,7 @@ struct Options {
     std::string wdb;
     bool cga_waits = true;
     std::string frame;
+    std::string floppy[2];
 };
 
 // The testbench through its top-level ports
@@ -532,6 +533,12 @@ bool parse(int argc, char** argv, Options& o) {
         else if (a == "--frame") {
             o.frame = next();
         }
+        else if (a == "--fda") {
+            o.floppy[0] = next();
+        }
+        else if (a == "--fdb") {
+            o.floppy[1] = next();
+        }
         else if (a == "--vcd") {
             o.vcd = true;
             o.vcd_from = std::stoull(next());
@@ -588,6 +595,35 @@ void write_frame(Bench& b, const std::string& path) {
     }
 }
 
+// Loads a raw floppy image into drive d; the geometry follows from the size
+void load_floppy(Bench& b, unsigned d, const std::string& path) {
+    struct Geometry {
+        size_t size;
+        unsigned cyls, heads, sectors;
+    };
+    static const Geometry G[] = {{163840, 40, 1, 8}, {184320, 40, 1, 9}, {327680, 40, 2, 8},
+                                 {368640, 40, 2, 9}, {737280, 80, 2, 9}, {1228800, 80, 2, 15},
+                                 {1474560, 80, 2, 18}};
+    const std::vector<uint8_t> img = load_file(path);
+    const Geometry* g = nullptr;
+    for (const Geometry& x : G) {
+        if (x.size == img.size()) {
+            g = &x;
+        }
+    }
+    if (g == nullptr) {
+        throw std::runtime_error(path + ": not a 160K, 180K, 320K, 360K, 720K, 1.2M, or 1.44M image");
+    }
+    for (size_t i = 0; i < img.size(); i += 8) {
+        uint64_t v = 0;
+        for (size_t k = 0; k < 8 && i + k < img.size(); k++) {
+            v |= uint64_t(img[i + k]) << (8 * k);
+        }
+        b.command(OP_DISK, static_cast<uint32_t>(i) | (d << 24), v);
+    }
+    b.command(OP_FLOPPY, d, 1u | (g->cyls << 8) | (g->heads << 16) | (g->sectors << 24));
+}
+
 // Writes the I/O log entries collected in the last batch
 void drain_log(Bench& b, std::ofstream& log) {
     const uint64_t v = b.read(RD_LOGLEN);
@@ -633,6 +669,11 @@ int main(int argc, char** argv) {
         }
         const uint32_t log_mode = o.io_log.empty() ? 0 : (o.io_log_all ? 2 : 1);
         b.command(OP_CONFIG, 0, (o.ram_kb / 16) | (log_mode << 8) | (o.switches << 16) | ((o.cga_waits ? 0u : 1u) << 24));
+        for (unsigned d = 0; d < 2; d++) {
+            if (!o.floppy[d].empty()) {
+                load_floppy(b, d, o.floppy[d]);
+            }
+        }
         b.command(OP_RESET);
         if (o.skip_ram_test) {
             b.command(OP_MEM, 0x472, 0x34);

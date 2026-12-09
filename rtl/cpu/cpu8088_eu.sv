@@ -107,7 +107,7 @@ module cpu8088_eu import cpu8088_pkg::*; (
     // XLAT: {target AR.CR, ea_ss} of a translation index. GROUP: grp_t of {irq, opcode}.
     logic [6:0]  pla_rom [2048];
     logic [13:0] xlat_rom [256];
-    logic [20:0] group_rom [512];
+    (* rom_style = "distributed" *) logic [20:0] group_rom [512];
     grp_t        next_grp;  // GROUP word of next_mp, the instruction whose opcode was read
 
     // ALU
