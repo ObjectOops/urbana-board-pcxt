@@ -28,9 +28,23 @@
 #define VOLUME 8u
 #define KBD_POLL (4u * TICKS_PER_MS)
 
-extern XTmrCtr Usb_timer; /* Started by MAX3421E_init, runs free at 100 MHz */
+extern XTmrCtr Usb_timer; /* Started by MAX3421E_init at 100 MHz */
 
 static int timer_ready;
+
+/* MAX3421E_init starts the timer without auto reload, so it stops at its terminal count
+   after 42.9 s and time stands still (keyboard polling, typematic and the flash write-back
+   all wait on it). Restart it to wrap around instead. */
+static void usb_init(void)
+{
+    MAX3421E_init();
+    XTmrCtr_Stop(&Usb_timer, 0);
+    XTmrCtr_SetOptions(&Usb_timer, 0, XTC_AUTO_RELOAD_OPTION);
+    XTmrCtr_SetResetValue(&Usb_timer, 0, 0);
+    XTmrCtr_Start(&Usb_timer, 0);
+    timer_ready = 1;
+    USB_init();
+}
 
 uint32_t pcxt_ticks(void)
 {
@@ -48,6 +62,7 @@ static void usb_keyboard(void)
         if (!running) {
             running = 1;
             keyboard = 0;
+            next_poll = pcxt_ticks(); /* usb_init restarted the timer */
             for (BYTE i = 1; i < USB_NUMDEVICES; i++) {
                 DEV_RECORD *d = GetDevtable(i);
                 if (d->epinfo != NULL && d->devclass == HID_K) {
@@ -69,8 +84,7 @@ static void usb_keyboard(void)
         running = 0;
         keyboard = 0;
         kbd_release_all();
-        MAX3421E_init();
-        USB_init();
+        usb_init();
     }
 }
 
@@ -91,9 +105,7 @@ int main(void)
     disk_task();
 
     xil_printf("starting USB\r\n");
-    MAX3421E_init();
-    timer_ready = 1;
-    USB_init();
+    usb_init();
 
     control = CTL_VOLUME(VOLUME) | disk_control();
     pcxt_wr(PCXT_CONTROL, control);

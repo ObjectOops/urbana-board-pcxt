@@ -141,8 +141,10 @@ set_property -dict {PACKAGE_PIN B14 IOSTANDARD LVCMOS33} [get_ports SPKR]
 # set_property -dict {PACKAGE_PIN E13 IOSTANDARD LVCMOS33} [get_ports BLE_UART_RXD]
 # set_property -dict {PACKAGE_PIN H15 IOSTANDARD LVCMOS33} [get_ports BLE_UART_RTS]
 # set_property -dict {PACKAGE_PIN F13 IOSTANDARD LVCMOS33} [get_ports BLE_UART_CTS]
-set_property -dict {PACKAGE_PIN B16 IOSTANDARD LVCMOS33} [get_ports UART_TXD]
-set_property -dict {PACKAGE_PIN A16 IOSTANDARD LVCMOS33} [get_ports UART_RXD]
+# The board file names these pins from the USB bridge's side: B16 carries the bridge's
+# output, which is the FPGA's receive input.
+set_property -dict {PACKAGE_PIN A16 IOSTANDARD LVCMOS33} [get_ports UART_TXD]
+set_property -dict {PACKAGE_PIN B16 IOSTANDARD LVCMOS33} [get_ports UART_RXD]
 
 # Quad SPI flash; the clock pin is dedicated and is driven through STARTUPE2
 set_property -dict {PACKAGE_PIN K17 IOSTANDARD LVCMOS33} [get_ports {QSPI_DQ[0]}]

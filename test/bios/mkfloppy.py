@@ -7,9 +7,11 @@ disk services (INT 13h, so the floppy controller and DMA):
      sector k is filled with byte k: "READ OK", else "READ ERROR";
   2. writes 512 bytes of A5h to cylinder 0, head 1, sector 9, reads them back to
      0000:A000, and compares: "WRITE OK", else "WRITE ERROR";
-  3. reads the first sector of hard disk 80h (served by an option ROM such as the XTIDE
-     Universal BIOS) to 0000:B000 and checks the 55AAh signature: "HDD OK", else "HDD ERROR"
-     (also when there is no hard disk);
+  3. hard disk 80h (served by an option ROM such as the XTIDE Universal BIOS): prints the
+     drive parameters (INT 13h AH=08h), reads cylinder 0 head 1 sector 1 (the partition boot
+     sector of a disk from scripts/disk/fat.py) and then the master boot record, printing the
+     status and the first and last 16 bytes of each in hex, and checks the master boot
+     record's 55AAh signature: "HDD OK", else "HDD ERROR" (also when there is no hard disk);
 then halts. The screen shows the results.
 
 Usage: mkfloppy.py OUTPUT
@@ -146,13 +148,44 @@ def boot_sector():
     a.b(0xBE); a.addr('m_write') # mov si, m_write
     a.call('print')
 
-    # Read the master boot record of hard disk 80h and check its signature
-    a.b(0xB8); a.w(0x0201)       # mov ax, 0201h
-    a.b(0xB9); a.w(0x0001)       # mov cx, 0001h
-    a.b(0xBA); a.w(0x0080)       # mov dx, 0080h
-    a.b(0xBB); a.w(0xB000)       # mov bx, 0B000h
+    # Hard disk 80h. The results also go to the screen in hex, for checks on the board:
+    #   line 1: INT 13h AH=08h: CL CH DL DH (last sector and cylinder, drives, last head)
+    #   line 2: AH (status) and the carry of reading cylinder 0, head 0, sector 1
+    #   lines 3, 4: its first and last 16 bytes (EEh: not written)
+    #   lines 5 to 7: the same for cylinder 0, head 1, sector 1 (the partition boot sector)
+    a.b(0xB4, 0x08)              # mov ah, 08h
+    a.b(0xB2, 0x80)              # mov dl, 80h
     a.b(0xCD, 0x13)              # int 13h
-    a.jfar(JC, 'hd_err')
+    a.b(0x89, 0x0E); a.w(0xD000) # mov [0D000h], cx
+    a.b(0x89, 0x16); a.w(0xD002) # mov [0D002h], dx
+    a.b(0xBE); a.w(0xD000)       # mov si, 0D000h
+    a.b(0xB9); a.w(4)            # mov cx, 4
+    a.call('dump')
+    for buf, dx in [(0xC000, 0x0180), (0xB000, 0x0080)]:
+        a.b(0xBF); a.w(buf)          # mov di, buf
+        a.b(0xB9); a.w(512)          # mov cx, 512
+        a.b(0xB0, 0xEE)              # mov al, 0EEh
+        a.b(0xF3, 0xAA)              # rep stosb
+        a.b(0xB8); a.w(0x0201)       # mov ax, 0201h
+        a.b(0xB9); a.w(0x0001)       # mov cx, 0001h
+        a.b(0xBA); a.w(dx)           # mov dx, dx
+        a.b(0xBB); a.w(buf)          # mov bx, buf
+        a.b(0xCD, 0x13)              # int 13h
+        a.b(0x9C)                    # pushf
+        a.b(0x88, 0xE0)              # mov al, ah
+        a.call('hexb')
+        a.b(0x9D)                    # popf
+        a.b(0xB0, 0x00)              # mov al, 0
+        a.b(0x14, 0x00)              # adc al, 0
+        a.call('hexb')
+        a.call('crlf')
+        a.b(0xBE); a.w(buf)          # mov si, buf
+        a.b(0xB9); a.w(16)           # mov cx, 16
+        a.call('dump')
+        a.b(0xBE); a.w(buf + 0x1F0)  # mov si, buf + 1F0h
+        a.b(0xB9); a.w(16)           # mov cx, 16
+        a.call('dump')
+    # The master boot record (read last, at 0000:B000) must end with the 55AAh signature
     a.b(0x81, 0x3E); a.w(0xB1FE); a.w(0xAA55)  # cmp word [0B1FEh], 0AA55h
     a.jfar(JNE, 'hd_err')
     a.b(0xBE); a.addr('m_hd')    # mov si, m_hd
@@ -184,6 +217,42 @@ def boot_sector():
     a.b(0xCD, 0x10)              # int 10h
     a.jcc(JMP8, 'print')
     a.label('p_ret')
+    a.b(0xC3)                    # ret
+
+    # Prints CX bytes from DS:SI in hex, then a new line
+    a.label('dump')
+    a.b(0xAC)                    # lodsb
+    a.b(0x51)                    # push cx
+    a.b(0x56)                    # push si
+    a.call('hexb')
+    a.b(0xB0, 0x20)              # mov al, ' '
+    a.call('tty')
+    a.b(0x5E)                    # pop si
+    a.b(0x59)                    # pop cx
+    a.jcc(LOOP, 'dump')
+    a.label('crlf')
+    a.b(0xB0, 0x0D)              # mov al, 0Dh
+    a.call('tty')
+    a.b(0xB0, 0x0A)              # mov al, 0Ah
+    a.jcc(JMP8, 'tty')
+    # Prints AL in hex
+    a.label('hexb')
+    a.b(0x50)                    # push ax
+    a.b(0xB1, 0x04)              # mov cl, 4
+    a.b(0xD2, 0xE8)              # shr al, cl
+    a.call('nib')
+    a.b(0x58)                    # pop ax
+    a.label('nib')
+    a.b(0x24, 0x0F)              # and al, 0Fh
+    a.b(0x04, 0x90)              # add al, 90h
+    a.b(0x27)                    # daa
+    a.b(0x14, 0x40)              # adc al, 40h
+    a.b(0x27)                    # daa
+    # Teletype output of AL
+    a.label('tty')
+    a.b(0xB4, 0x0E)              # mov ah, 0Eh
+    a.b(0xBB); a.w(0x0007)       # mov bx, 0007h
+    a.b(0xCD, 0x10)              # int 10h
     a.b(0xC3)                    # ret
 
     for name, text in [('m_boot', 'BOOT OK'), ('m_read', 'READ OK'), ('m_write', 'WRITE OK'),
