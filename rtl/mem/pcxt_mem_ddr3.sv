@@ -4,8 +4,11 @@
 // The PC side runs on the PC clock. Commands go to the controller's clock through an
 // in-order queue: a write when the bus writes (end of its cycle), a read as soon as the
 // bus marks mem_addr as a RAM read it needs (ram_req, from T1 or DMA S1). The read data
-// comes back with a toggle and stays in a one-byte cache; ram_ready is true while the
-// cache holds mem_addr. A read that is late holds READY low (pcxt_bus counts it).
+// comes back with a toggle, the whole 16-byte burst, and stays in a one-line cache;
+// ram_ready is true while the cache holds mem_addr's line, and a write into the cached
+// line updates it in place. Sequential code so fetches from the DDR3 once per 16 bytes,
+// and loops inside one line run from the cache. A read that is late holds READY low
+// (pcxt_bus counts it).
 //
 // Byte b of the PC address space is in burst b[19:4]; b[3] selects the beat and b[2:0]
 // the byte lane. Only bank 0 and the first 512 rows are used.
@@ -51,13 +54,13 @@ module pcxt_mem_ddr3 (
     // PC Side
 
     typedef struct packed {
-        logic        valid;     // data holds the byte at data_addr
-        logic [19:0] data_addr;
-        logic [7:0]  data;
-        logic        pending;   // A read is queued or in the controller
-        logic [19:0] req_addr;
-        logic        drop;      // A write to req_addr came after the read: do not cache it
-        logic [2:0]  resp_sync; // Synchronizer of the response toggle
+        logic         valid;     // line holds the 16 bytes at line_addr
+        logic [15:0]  line_addr; // mem_addr[19:4] of the cached line
+        logic [127:0] line;
+        logic         pending;   // A read is queued or in the controller
+        logic [19:0]  req_addr;
+        logic         drop;      // A write into req_addr's line came after the read: do not cache it
+        logic [2:0]   resp_sync; // Synchronizer of the response toggle
     } pregs_t;
 
     localparam pregs_t PREGS_RESET = '0;
@@ -76,9 +79,9 @@ module pcxt_mem_ddr3 (
         logic        we;
         logic [19:0] addr;
         logic [7:0]  wdata;
-        logic        beat;        // Read beat counter
-        logic [7:0]  resp_data;
-        logic        resp_toggle;
+        logic         beat;        // Read beat counter
+        logic [127:0] resp_data;   // The whole burst: beat 0 low, beat 1 high
+        logic         resp_toggle;
     } uregs_t;
 
     function automatic uregs_t uregs_reset();
@@ -110,17 +113,20 @@ module pcxt_mem_ddr3 (
         if (arrived && pregs.pending) begin
             pregs_n.pending = 1'b0;
             pregs_n.valid = !pregs.drop;
-            pregs_n.data_addr = pregs.req_addr;
-            pregs_n.data = uregs.resp_data;
+            pregs_n.line_addr = pregs.req_addr[19:4];
+            pregs_n.line = uregs.resp_data;
         end
 
         wr_push = ce && ram_wr;
-        rd_push = !wr_push && ram_req && !pregs.pending && !(pregs.valid && pregs.data_addr == mem_addr);
+        rd_push = !wr_push && ram_req && !pregs.pending
+               && !(pregs.valid && pregs.line_addr == mem_addr[19:4]);
         if (wr_push) begin
-            if (pregs.data_addr == mem_addr) begin
-                pregs_n.valid = 1'b0;
+            // Checked after a response in this cycle, so a line that just arrived is
+            // kept current too
+            if (pregs_n.valid && pregs_n.line_addr == mem_addr[19:4]) begin
+                pregs_n.line[8 * mem_addr[3:0] +: 8] = mem_wdata;
             end
-            if (pregs.req_addr == mem_addr) begin
+            if (pregs_n.pending && pregs_n.req_addr[19:4] == mem_addr[19:4]) begin
                 pregs_n.drop = 1'b1;
             end
         end
@@ -136,8 +142,8 @@ module pcxt_mem_ddr3 (
         q_wr_en = (wr_push || rd_push) && !q_full;
         q_din = {wr_push, mem_addr, mem_wdata};
 
-        ram_rdata = pregs.data;
-        ram_ready = pregs.valid && pregs.data_addr == mem_addr;
+        ram_rdata = pregs.line[8 * mem_addr[3:0] +: 8];
+        ram_ready = pregs.valid && pregs.line_addr == mem_addr[19:4];
     end
 
     // Controller side: one command at a time; a write sends its two data beats first
@@ -186,8 +192,11 @@ module pcxt_mem_ddr3 (
             end
             default: begin // U_READ
                 if (app_rd_data_valid) begin
-                    if (uregs.beat == uregs.addr[3]) begin
-                        uregs_n.resp_data = byte_of(app_rd_data, uregs.addr[2:0]);
+                    if (!uregs.beat) begin
+                        uregs_n.resp_data[63:0] = app_rd_data;
+                    end
+                    else begin
+                        uregs_n.resp_data[127:64] = app_rd_data;
                     end
                     uregs_n.beat = 1'b1;
                     if (app_rd_data_end) begin
@@ -202,35 +211,6 @@ module pcxt_mem_ddr3 (
     // Write mask of beat b (1 = byte not written)
     function automatic logic [7:0] beat_mask(logic b);
         return (b == uregs.addr[3]) ? ~(8'b0000_0001 << uregs.addr[2:0]) : 8'hFF;
-    endfunction
-
-    function automatic logic [7:0] byte_of(logic [63:0] d, logic [2:0] i);
-        unique case (i)
-            3'd0: begin
-                return d[7:0];
-            end
-            3'd1: begin
-                return d[15:8];
-            end
-            3'd2: begin
-                return d[23:16];
-            end
-            3'd3: begin
-                return d[31:24];
-            end
-            3'd4: begin
-                return d[39:32];
-            end
-            3'd5: begin
-                return d[47:40];
-            end
-            3'd6: begin
-                return d[55:48];
-            end
-            default: begin
-                return d[63:56];
-            end
-        endcase
     endfunction
 
     xpm_fifo_async #(
