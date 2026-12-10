@@ -93,6 +93,9 @@ parts look wrong on RGB), `C:\ZONE\ZONE`.
 
 Known quirks:
 
+- The green landscape section is interactive (steer with the cursor keys) and
+  waits indefinitely; press ESC to move on to the next part. In 8088 MPH, the
+  opening burst-calibration screen likewise waits for Enter.
 - After a crash inside the demo, reboot (BTN0) before starting it again; the
   loader leaves its allocations behind.
 - A transient MAX3421E SPI error makes the lw_usb code assert and halt the whole
