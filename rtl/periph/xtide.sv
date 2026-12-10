@@ -82,7 +82,7 @@ module xtide import periph_pkg::*; (
     regs_t regs, regs_n;
 
     logic [7:0] buf_q;
-    logic       data_rd, data_wr;
+    logic       data_rd, data_wr_lo, data_wr_hi;
 
     always_comb begin
         regs_n = regs;
@@ -92,7 +92,11 @@ module xtide import periph_pkg::*; (
         rdata = enable ? read_port(io.addr) : 8'hFF;
         data_rd = cs && enable && io.rd && io.addr inside {P_DATA0, P_DATA1}
                && (regs.status & ST_DRQ) != 8'd0 && !regs.host_writes;
-        data_wr = cs && enable && io.wr && io.addr inside {P_DATA0, P_DATA1}
+        // The host writes each pair high byte first, to port 1 (the latch on the real
+        // card), then low byte to port 0, which commits the pair
+        data_wr_lo = cs && enable && io.wr && io.addr == P_DATA0
+               && (regs.status & ST_DRQ) != 8'd0 && regs.host_writes;
+        data_wr_hi = cs && enable && io.wr && io.addr == P_DATA1
                && (regs.status & ST_DRQ) != 8'd0 && regs.host_writes;
         if (cs && enable && io.wr) begin
             unique case (io.addr)
@@ -127,10 +131,20 @@ module xtide import periph_pkg::*; (
             endcase
         end
 
-        // Data phase: after the last byte of the buffer the MicroBlaze takes over
-        if (data_rd || data_wr) begin
+        // Data phase: after the last byte of the buffer the MicroBlaze takes over.
+        // Reads go out in buffer order; writes land a pair at a time (the high byte
+        // waits at the odd address until port 0 commits the pair), so ptr stays even.
+        if (data_rd) begin
             regs_n.ptr = regs.ptr + 9'd1;
             if (regs.ptr == 9'd511) begin
+                regs_n.status = ST_BSY;
+                regs_n.req_kind = 1'b1;
+                regs_n.waiting = 1'b1;
+            end
+        end
+        if (data_wr_lo) begin
+            regs_n.ptr = regs.ptr + 9'd2;
+            if (regs.ptr == 9'd510) begin
                 regs_n.status = ST_BSY;
                 regs_n.req_kind = 1'b1;
                 regs_n.waiting = 1'b1;
@@ -200,8 +214,8 @@ module xtide import periph_pkg::*; (
         .douta(buf_rdata),
         .clkb(clk),
         .enb(ce),
-        .web(data_wr),
-        .addrb(regs.ptr),
+        .web(data_wr_lo || data_wr_hi),
+        .addrb(data_wr_hi ? {regs.ptr[8:1], 1'b1} : regs.ptr),
         .dinb(io.wdata),
         .doutb(buf_q)
     );

@@ -99,7 +99,8 @@ module pcxt_mmio (
     input  logic [7:0]  ide_buf_rdata
 );
     localparam logic [31:0] ID = 32'h50435854;
-    localparam logic [31:0] VERSION = 32'd2;
+    localparam logic [31:0] VERSION = 32'd4; // 3: task file register 0034h fixed
+                                             // 4: XT-IDE write order (high byte to port 1 first)
 
     typedef enum logic [13:0] {
         R_ID = 14'h000,
@@ -326,7 +327,7 @@ module pcxt_mmio (
                 return {ide_pending, 22'd0, ide_req_kind, ide_req_taskfile[55:48]};
             end
             R_IDE_TF0: begin
-                return ide_req_taskfile[31:0];
+                return ide_req_taskfile[39:8]; // {cyl_hi, cyl_lo, sector, count}
             end
             R_IDE_TF1: begin
                 return {16'd0, ide_req_taskfile[47:40], ide_req_taskfile[7:0]};
