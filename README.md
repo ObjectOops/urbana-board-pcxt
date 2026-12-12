@@ -42,6 +42,11 @@ Credit goes to the authors whose work this project is based on:
 > With the exception of simulation scripts, all other scripts (i.e. those under `scripts/`) should be run from the project root.  
 > See `bin/` for prebuilt binaries if you so wish to use them.
 
+Source:
+- If you downloaded this project as an archive file, you'll need to obtain the Git submodules `realdigital/` and (optionally) `test/suite/` (2 GB) and `test/zlib/` for CPU simulations
+- Otherwise, use `git submodule update --init --depth 1 -- <path to submodule>` after cloning this repo
+- Refer to `.gitmodules` for URLs
+
 Build steps:
 1. `tcl/urbana_board_pcxt.tcl` is a Vivado-generated script that has been hand-edited. Use the utility `scripts/recreate_project[.sh|.bat]` to auto-generate and set up the project in `xilinx/`.
    > 1.1. By default, DDR3 (640 KB memory) will be used. To choose BRAM (96 KB), comment out the macro definition for `PCXT_MEM_DDR3` in `rtl/pcxt_config.svh` and disable the constraints file `xdc/urbana_ddr3.xdc`.
