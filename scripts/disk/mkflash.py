@@ -3,7 +3,8 @@
 
 The firmware (sw/src/pcxt/disk.c) reads a directory at flash address 2F0000h followed by
 the images, each at a 64 KB boundary. Floppy images fill the switch-selected slots 0 to 3
-in the order given; one hard disk image is optional.
+in the order given; one hard disk image is optional. It follows the floppies unless
+--hd-pos places it earlier. The output ends at the last image (no padding after it).
 
 Directory (little endian): "PCXTDISK", u32 version (1), u32 entry count, then 32-byte
 entries: u32 flash address, u32 size, u16 cylinders, u8 heads, u8 sectors per track,
@@ -12,6 +13,8 @@ u8 kind (1 = floppy, 2 = hard disk), 3 reserved bytes, 16-byte name.
 Examples:
   mkflash.py -o pcxt_disks.bin --fd dos.img --fd games.img --hd hdd.img
   mkflash.py -o pcxt_disks.bin --fd dos.img --hd-blank 10     (empty 10 MB hard disk)
+  mkflash.py -o pcxt_disks.bin --fd a.img --fd b.img --fd c.img --hd hdd.img --hd-pos 2
+      (hard disk stored between b.img and c.img; floppy slots stay 0, 1, 2)
 
 Then, in Vivado's Tcl console, merge it with the bitstream and program the flash:
   write_cfgmem -format mcs -size 16 -interface SPIx4 -loadbit "up 0x0 download.bit"
@@ -56,6 +59,8 @@ def main():
     ap.add_argument('--hd', help='raw hard disk image')
     ap.add_argument('--hd-blank', type=int, metavar='MB', help='empty hard disk of this size instead')
     ap.add_argument('--hd-geometry', metavar='C,H,S', help='hard disk geometry (default from the size)')
+    ap.add_argument('--hd-pos', type=int, metavar='N',
+                    help='store the hard disk after the first N floppies (default: after all)')
     a = ap.parse_args()
 
     if len(a.fd) > 4:
@@ -74,15 +79,20 @@ def main():
         if len(data) % 512 != 0:
             sys.exit('the hard disk image size must be a multiple of 512')
         c, h, s = hd_geometry(len(data), a.hd_geometry)
-        entries.append((data, c, h, s, 2, os.path.basename(a.hd) if a.hd else 'blank'))
+        pos = len(entries) if a.hd_pos is None else a.hd_pos
+        if not 0 <= pos <= len(entries):
+            sys.exit(f'--hd-pos must be 0 to {len(entries)}')
+        entries.insert(pos, (data, c, h, s, 2, os.path.basename(a.hd) if a.hd else 'blank'))
+    elif a.hd_pos is not None:
+        sys.exit('--hd-pos needs --hd or --hd-blank')
 
     out = bytearray(DIR_SIZE)
     directory = bytearray(b'PCXTDISK' + struct.pack('<II', 1, len(entries)))
     for data, c, h, s, kind, name in entries:
+        out += bytes(align(len(out)) - len(out))
         addr = BASE + len(out)
         directory += struct.pack('<IIHBBB3x16s', addr, len(data), c, h, s, kind, name.encode()[:16])
         out += data
-        out += bytes(align(len(out)) - len(out))
         print(f'{"floppy" if kind == 1 else "hard disk"} {name}: {len(data) // 1024} KB at '
               f'{addr:06X}h, {c}/{h}/{s}')
     out[0:len(directory)] = directory
